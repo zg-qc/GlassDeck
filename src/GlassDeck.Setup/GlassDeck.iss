@@ -18,6 +18,7 @@ DefaultDirName={localappdata}\Programs\GlassDeck
 DefaultGroupName=GlassDeck
 DisableProgramGroupPage=yes
 DisableWelcomePage=no
+ShowLanguageDialog=no
 LicenseFile=..\..\dist\LICENSE.txt
 OutputDir=..\..\dist
 OutputBaseFilename=GlassDeck-Setup-{#AppVersion}
@@ -39,16 +40,16 @@ VersionInfoProductName={#AppName}
 VersionInfoDescription=GlassDeck 桌面玻璃坞安装程序
 
 [Languages]
-Name: "en"; MessagesFile: "compiler:Default.isl"
+Name: "zh"; MessagesFile: "ChineseSimplified.isl"
 
 [Messages]
-en.BeveledLabel=GlassDeck
-en.ReadyLabel1=准备开始安装。
-en.ReadyLabel2a=点击"安装"开始，或点击"取消"退出。
-en.WelcomeLabel1=欢迎安装 [name]
-en.WelcomeLabel2=这会把 [name] 装到你的电脑上。%n%n推荐按"下一步"，默认安装到当前用户目录，无需管理员权限。
-en.FinishedHeadingLabel=[name] 安装完成
-en.FinishedLabelNoIcons=[name] 已安装完成。
+zh.BeveledLabel=GlassDeck
+zh.ReadyLabel1=准备开始安装。
+zh.ReadyLabel2a=点击"安装"开始，或点击"取消"退出。
+zh.WelcomeLabel1=欢迎安装 [name]
+zh.WelcomeLabel2=这会把 [name] 装到你的电脑上。%n%n推荐按"下一步"，默认安装到当前用户目录，无需管理员权限。
+zh.FinishedHeadingLabel=[name] 安装完成
+zh.FinishedLabelNoIcons=[name] 已安装完成。
 
 [CustomMessages]
 CreateDesktopIcon=创建桌面快捷方式
