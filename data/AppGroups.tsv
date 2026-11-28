@@ -1,0 +1,17 @@
+# 分组	匹配方式(word/exact)	别名（| 分隔）
+# UTF-8；# 开头为注释；长别名优先；exact 用于短缩写避免误判
+游戏	word	steam|epic games|wegame|battle.net|ubisoft|rockstar|gog galaxy
+游戏	exact	DDNet
+Mod工具	word	mod organizer|mo2|vortex|nexus mod manager|wemod|smapi|r2modman|thunderstore|curseforge|mod管理器|模组管理器|修改器
+游戏	word	我的世界|minecraft|泰拉瑞亚|terraria|饥荒|don't starve|星露谷|stardew
+影音	word	potplayer|vlc|mpv|剪映|jianying|premiere|after effects|audacity|obs studio|obs|foobar|网易云音乐|cloudmusic|qq音乐|spotify
+创作	word	photoshop|illustrator|blender|figma|krita|aseprite|davinci resolve|达芬奇|comfy|stable diffusion
+开发	word	visual studio|vscode|visual studio code|jetbrains|idea|pycharm|webstorm|android studio|git|sourcetree|trae|conda|anaconda|python|node.js|hBuilder
+系统工具	word	图吧工具箱|gpu-z|cpu-z|hwinfo|aida64|everything|powertoys|snipaste|7-zip|winrar|bandizip|geek uninstaller|dism|autoruns
+系统工具	word	任务管理器|task manager|控制面板|settings|设置|nvidia|geforce|amd software|logitech g hub|lghub|雷蛇|razer
+网络	word	chrome|edge|firefox|quark|夸克|迅雷|thunder|qbittorrent|utorrent|百度网盘|阿里云盘|onedrive|gopeed
+社交	word	微信|wechat|qq|tim|钉钉|dingtalk|飞书|lark|discord|telegram|whatsapp|zoom|腾讯会议|teams
+办公	word	wps|office|word|excel|powerpoint|onenote|notion|obsidian|typora|xmind|mindmaster|acrobat|foxit
+学习	word	zotero|anki|calibre|mendeley|endnote|matlab|mathematica|simulink|altium|cad|solidworks|catia
+游戏	word	加速器|uu加速器|雷神加速器|小黑盒|steamcommunity
+启动器	word	steam|epic games launcher|wegame|launcher|rockstar games launcher|battle.net

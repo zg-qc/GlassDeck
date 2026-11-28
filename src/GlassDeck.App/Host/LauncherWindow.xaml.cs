@@ -1,0 +1,2854 @@
+using System.IO;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
+using System.Windows.Input;
+using System.Windows.Interop;
+using System.Windows.Media;
+using System.Windows.Media.Imaging;
+using System.Windows.Threading;
+using GlassDeck.Core;
+using GlassDeck.Interop;
+using GlassDeck.Models;
+
+namespace GlassDeck.Host;
+
+/// <summary>
+/// 启动面板：点 Dock 最左侧九宫格弹出。
+/// 分类只有「全部」和「系统工具」两个：全部 = 桌面图标 + 开始菜单 + 商店应用（不含系统工具）。
+/// </summary>
+public partial class LauncherWindow : Window
+{
+    private const string CatAll = "all";
+    private const string CatSystem = "system";
+
+    private readonly Settings _cfg;
+    private readonly Action _onRefresh;
+    private readonly Action _onSettings;
+    private readonly Action _onCheckUpdate;
+    private readonly Action _onDockChanged;
+    private bool _dragged;
+    private bool _dragActive;
+    private Point _dragStart;
+
+    /// <summary>框选状态：固定主界面位置后，左键在空白区拖出选框</summary>
+    private bool _marqueeOn;
+    private bool _marqueeMoved;
+    private Point _marqueeFrom;
+    /// <summary>当前框选中/右键多选的图标</summary>
+    private readonly HashSet<AppEntry> _selected = new();
+    /// <summary>最近一次框选盖住的格子形状（列数），建文件夹时按这个形状排</summary>
+    private int _selCols;
+    /// <summary>磁贴 → 应用，框选判定和选中高亮都要用</summary>
+    private readonly Dictionary<AppEntry, Border> _tileFor = new();
+
+    /// <summary>本屏画出来的文件夹框：右键要区分"点在框上"（弹框菜单）和"点在空白"（弹面板菜单）</summary>
+    private readonly HashSet<FrameworkElement> _folderBlocks = new();
+
+    /// <summary>分组胶囊 → 它自己的右键菜单（右键落在胶囊上时由窗口层直接弹，避免被"空白处"抢走）</summary>
+    private readonly Dictionary<FrameworkElement, ContextMenu> _chipMenus = new();
+
+    private List<AppEntry> _allApps = new();
+    private List<AppEntry> _systemApps = new();
+    private List<AppEntry> _filtered = new();
+    /// <summary>这一屏实际要画的东西：AppEntry = 普通图标，AppFolder = 安卓风格文件夹方块</summary>
+    private List<object> _items = new();
+    /// <summary>正在展开的文件夹 Id；null = 正常分组视图</summary>
+    /// <summary>每个应用实际生效的分组（算一次，供胶囊计数与筛选）</summary>
+    private readonly Dictionary<AppEntry, string> _groupOf = new();
+    private int _renderToken;
+    private string _category = CatAll;
+    private int _tileW = 92;
+    private int _tileH = 82;
+    private bool _ready;
+    private bool _closing;
+    private bool _menuOpen;
+    /// <summary>正在弹确认框/输入框，别让失焦自动收起</summary>
+    private bool _dialogOpen;
+    private bool _keepOpen;
+    /// <summary>构造期间滑块会自己触发 ValueChanged，用这个开关挡住，避免把默认值又写回配置</summary>
+    private bool _init = true;
+    /// <summary>上一次生效的 DPI，用来过滤重复的 DpiChanged</summary>
+    private DpiScale _lastDpi;
+
+    public LauncherWindow(Settings cfg, Action onRefresh, Action onSettings, Action onCheckUpdate, Action onDockChanged, bool keepOpen = false)
+    {
+        _cfg = cfg;
+        _onRefresh = onRefresh;
+        _onSettings = onSettings;
+        _onCheckUpdate = onCheckUpdate;
+        _onDockChanged = onDockChanged;
+        _keepOpen = keepOpen;
+
+        InitializeComponent();
+        // 面板不置顶：点别的程序时它就该被盖住（以前一直 Topmost，挡住别人窗口）
+        Topmost = false;
+
+        Width = Math.Max(880, cfg.Panel.Width);
+        Height = Math.Max(560, cfg.Panel.Height);
+
+        IconSlider.Value = cfg.Panel.IconPx;
+        OpacitySlider.Value = cfg.Panel.OpacityPercent;
+        IconSizeText.Text = $"{cfg.Panel.IconPx} px";
+        OpacityText.Text = $"{cfg.Panel.OpacityPercent}%";
+        ApplyTint();
+        _init = false;
+        UpdatePinButton();
+
+        SplitApps();
+
+        Loaded += OnLoaded;
+        _lastDpi = VisualTreeHelper.GetDpi(this);
+        // 跨屏（两块屏 DPI 不同）时窗口会被重新缩放，位置再校一次才能真正贴住 Dock。
+        // 注意：有些环境下同屏也会连续抛 DpiChanged，不去重会变成 SetWindowPos ↔ DpiChanged 的死循环。
+        DpiChanged += (_, e) =>
+        {
+            var nd = e.NewDpi.DpiScaleX;
+            if (Math.Abs(nd - _lastDpi.DpiScaleX) < 0.01 && Math.Abs(e.NewDpi.DpiScaleY - _lastDpi.DpiScaleY) < 0.01)
+                return;
+            _lastDpi = e.NewDpi;
+            ConfigStore.Log($"DPI 变化：{nd:0.##} 屏{e.NewDpi.PixelsPerInchX:0}");
+            if (_ready && !_cfg.Panel.Locked && !_dragging)
+                Dispatcher.BeginInvoke(new Action(SnapToCenter), DispatcherPriority.Background);
+        };
+        SizeChanged += (_, _) => { if (_ready) { ComputePageSize(); RenderPage(); } };
+        PreviewMouseLeftButtonDown += OnWindowMouseDown;
+        PreviewMouseRightButtonDown += OnWindowRightDown;
+        MouseMove += OnWindowMouseMove;
+        MouseLeftButtonUp += OnWindowMouseUp;
+        PreviewKeyDown += OnPreviewKeyDown;
+
+        // 滚轮在面板任何位置都能上下浏览图标，不用特意把鼠标放在图标区
+        PreviewMouseWheel += (_, e) =>
+        {
+            var target = Math.Max(0, Math.Min(Scroller.ScrollableHeight,
+                Scroller.VerticalOffset - e.Delta * 0.7));
+            Scroller.ScrollToVerticalOffset(target);
+            e.Handled = true;
+        };
+
+        // 拖到面板空白处：Dock 图标拖下来 = 取消固定；面板内图标拖过去 = 排到最后；
+        // 从桌面/资源管理器拖文件进来 = 直接加进面板，落在当前分组下
+        AllowDrop = true;
+        DragEnter += (_, e) =>
+        {
+            // DragEnter 也要定 Effects：只靠 DragOver 的话，鼠标刚进窗口那一下会先显示禁止
+            if (e.Data.GetDataPresent(DataFormats.FileDrop))
+            {
+                e.Effects = HasDraggable(e.Data) ? DragDropEffects.Copy : DragDropEffects.None;
+                e.Handled = true;
+                return;
+            }
+            if (DragBus.All.Count == 0 && DragBus.Folder == null) return;
+            e.Effects = DragDropEffects.Move;
+            e.Handled = true;
+        };
+        DragOver += (_, e) =>
+        {
+            if (e.Data.GetDataPresent(DataFormats.FileDrop))
+            {
+                e.Effects = HasDraggable(e.Data) ? DragDropEffects.Copy : DragDropEffects.None;
+                e.Handled = true;
+                return;
+            }
+            if (DragBus.All.Count == 0 && DragBus.Folder == null) return;
+            e.Effects = DragDropEffects.Move;
+            e.Handled = true;
+        };
+        Drop += (_, e) =>
+        {
+            if (e.Data.GetDataPresent(DataFormats.FileDrop))
+            {
+                e.Handled = true;
+                var files = (string[])e.Data.GetData(DataFormats.FileDrop);
+                ImportFiles(files, TargetGroupForCurrentView());
+                return;
+            }
+
+            // 整块文件夹拖到空白处 = 挪到最后
+            if (DragBus.Folder != null)
+            {
+                e.Handled = true;
+                MoveFolderBefore(DragBus.Folder, null);
+                return;
+            }
+
+            // 从框里拖出来松手 = 移出这个文件夹，图标还留在原分组
+            if (DragBus.FromFolder != null)
+            {
+                e.Handled = true;
+                var source = PanelFolders.Find(_cfg, DragBus.FromFolder);
+                if (source?.Members != null)
+                {
+                    foreach (var dragged in DragBus.All)
+                        source.Members.RemoveAll(m => string.Equals(m, dragged.Identity, StringComparison.OrdinalIgnoreCase));
+                    ConfigStore.Save(_cfg);
+                    ConfigStore.Log($"移出文件夹：{DragBus.All.Count} 个 ← {source.Name}（剩 {source.Members.Count} 个）");
+                }
+                _selected.Clear();
+                SplitApps();
+                ApplyFilter();
+                return;
+            }
+
+            var many = DragBus.All;
+            if (many.Count == 0) return;
+            e.Handled = true;
+            var fromDock = string.Equals(DragBus.Source, "dock", StringComparison.OrdinalIgnoreCase);
+            if (fromDock)
+            {
+                foreach (var dragged in many) dragged.Pinned = false;
+                AppOrder.SyncDockOrder(_cfg);
+            }
+            else
+            {
+                // 面板内图标拖到空白处 = 直接排到最后（不是"排到最后一个前面"）
+                var current = _filtered.Select(x => x.Identity).ToList();
+                foreach (var dragged in many)
+                    AppOrder.MoveInPanel(_cfg, dragged.Identity, null, current);
+                ConfigStore.Log($"面板排序：{many.Count} 个 → 末尾");
+            }
+            ConfigStore.Save(_cfg);
+            _selected.Clear();
+            ApplySelectionVisuals();
+
+            if (fromDock)
+            {
+                _onDockChanged();
+                Reload();
+            }
+            else
+            {
+                SplitApps();
+                ApplyFilter();     // 只重排面板：不去重建 Dock，底栏不会闪
+            }
+        };
+
+        // 面板不再因"点到外面"而收起：只有 ✕ / Esc / 启动应用会关掉它。
+        // （旧行为是 Deactivated 后延迟 180ms 自动收起，这里整段撤掉。）
+
+        ConfigStore.Log($"启动面板：全部 {_allApps.Count} / 系统工具 {_systemApps.Count}{(_keepOpen ? "（常驻）" : "")}");
+    }
+
+    /// <summary>失焦后延迟收起（已停用：面板现在只在 ✕ / Esc / 启动应用时关闭）</summary>
+    private void DeferredMaybeClose(int tries)
+    {
+        // 保留空实现：调用点已全部撤掉，留着是为了以后想恢复"点外面收起"时不用重写
+        _ = tries;
+    }
+
+    // ---------------- 从桌面/资源管理器拖文件进来 ----------------
+
+    private const int VK_LBUTTON = 0x01;
+
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    private static extern short GetAsyncKeyState(int vKey);
+
+    private static bool HasDraggable(IDataObject data)
+    {
+        if (data == null || !data.GetDataPresent(DataFormats.FileDrop)) return false;
+        var files = data.GetData(DataFormats.FileDrop) as string[];
+        return files != null && files.Any(AppScanner.IsDraggableFile);
+    }
+
+    /// <summary>拖到面板空白处时落到"当前正在看的"那个分组；「全部」「系统工具」走自动判定</summary>
+    private string TargetGroupForCurrentView()
+    {
+        if (_category.StartsWith("g:", StringComparison.Ordinal))
+        {
+            var g = _category.Substring(2);
+            if (string.IsNullOrWhiteSpace(g)) return null;
+            return g;      // 包括「未分组」——用户点着未分组拖进来就该留在未分组
+        }
+        return null;       // 「全部」/「系统工具」→ 自动判定
+    }
+
+    /// <summary>把拖进来的 .lnk/.url/.exe/.bat/.cmd 加进配置；group 非空则一并归类</summary>
+    private void ImportFiles(string[] files, string group)
+    {
+        if (files == null || files.Length == 0) return;
+
+        var added = 0;
+        var existed = 0;
+        var skipped = 0;
+        foreach (var file in files)
+        {
+            if (!AppScanner.IsDraggableFile(file)) { skipped++; continue; }
+
+            var entry = AppScanner.FromFile(file);
+            var id = entry.Identity;
+            if (string.IsNullOrEmpty(id)) { skipped++; continue; }
+
+            var dup = _cfg.Apps.FirstOrDefault(a => string.Equals(a.Identity, id, StringComparison.OrdinalIgnoreCase));
+            if (dup != null)
+            {
+                existed++;
+                if (group != null) AppGrouper.SetGroup(_cfg, dup, group);
+                continue;
+            }
+
+            _cfg.Apps.Add(entry);
+            if (group != null) AppGrouper.SetGroup(_cfg, entry, group);
+            AppOrder.MoveInPanel(_cfg, id, null, _filtered.Select(x => x.Identity));
+            added++;
+        }
+
+        ConfigStore.Log($"拖入图标：新增 {added}，面板已有 {existed}，跳过 {skipped}（目标：{group ?? "自动判定"}）");
+
+        if (added == 0 && existed == 0)
+        {
+            _dialogOpen = true;
+            GlassDialog.Info(this, "这个拖不进来",
+                "只认 .lnk / .url / .exe / .bat / .cmd；文件夹和普通文件不算应用。");
+            _dialogOpen = false;
+            return;
+        }
+
+        ConfigStore.Save(_cfg);
+        if (added > 0 && string.Equals(_category, CatSystem, StringComparison.OrdinalIgnoreCase))
+            _category = CatAll;      // 新图标不属于系统工具，切回「全部」才看得见
+
+        SplitApps();
+        ApplyFilter();
+
+        // 拖放是从别的程序发起的，面板这会儿可能不是活动窗口：抢回焦点，免得刚加完就收起
+        try { Activate(); SearchBox.Focus(); } catch { }
+    }
+
+    // ---------------- 数据 ----------------
+
+    /// <summary>扫描完成/配置变化后重新载入，不重建窗口</summary>
+    public void Reload()
+    {
+        SplitApps();
+        ApplyFilter();
+    }
+
+    private void SplitApps()
+    {
+        // 文件夹成员可能因为换组/删图标而失效，先清一遍（不足两个成员的文件夹自动解散）
+        PanelFolders.Prune(_cfg);
+
+        // 「系统工具」= 桌面上没有图标的那些（内置系统工具 / 开始菜单 / 商店应用）。
+        // 这样「全部」只剩用户自己摆在桌面上的图标，其余都收进系统工具那一栏。
+        var system = _cfg.Apps
+            .Where(a => !string.Equals(a.Source, "desktop", StringComparison.OrdinalIgnoreCase) ||
+                        string.Equals(a.Group, AppScanner.GroupSystem, StringComparison.OrdinalIgnoreCase))
+            .OrderBy(a => a.Name, StringComparer.CurrentCulture)
+            .ToList();
+
+        var all = _cfg.Apps
+            .Where(a => !system.Contains(a))
+            .OrderBy(a => string.Equals(a.Source, "desktop", StringComparison.OrdinalIgnoreCase) ? 0 : 1)
+            .ThenBy(a => a.Name, StringComparer.CurrentCulture)
+            .ToList();
+
+        // 顺序表补齐：不补的话，没进过顺序表的图标在"拖到谁后面"时会掉到表末尾
+        AppOrder.EnsureOrder(_cfg, system.Concat(all).Select(a => a.Identity));
+
+        _systemApps = AppOrder.SortForPanel(_cfg, system);
+        _allApps = AppOrder.SortForPanel(_cfg, all);
+
+        // 每个应用的实际分组（手工归类 > 词库），一次算好，后面切分类不用重算
+        _groupOf.Clear();
+        foreach (var a in _allApps) _groupOf[a] = AppGrouper.GroupOf(_cfg, a);
+        // 系统工具也要有分组归属：它们被拖进某个分组后要在那个分组里露脸，
+        // 同时「系统工具」这个分类始终保留它们（不因为归类而消失）
+        foreach (var a in _systemApps) _groupOf[a] = AppGrouper.GroupOf(_cfg, a);
+        AppGrouper.SyncGroups(_cfg);
+        // 「系统工具」参与排序：它必须出现在分组顺序表里，默认紧跟「全部」
+        AppGrouper.EnsureSystemChip(_cfg);
+
+        var stat = _groupOf.Values.GroupBy(x => x).Select(g => $"{g.Key}={g.Count()}");
+        ConfigStore.Log("分组统计：" + string.Join(" ", stat));
+
+        BuildChips();
+    }
+
+    /// <summary>分类胶囊：全部 / 系统工具 / 各分组（分组名单来自配置，空组也留着方便拖进去）</summary>
+    private void BuildChips()
+    {
+        ChipPanel.Children.Clear();
+        _chipMenus.Clear();
+
+        AddChip(CatAll, "全部", _allApps.Count, "\uE8FD");
+
+        // 分组顺序完全按 cfg.Groups 走，其中也包含「系统工具」——它同样能拖动换位置
+        var custom = (_cfg.Groups ?? new List<string>())
+            .Where(g => !string.IsNullOrWhiteSpace(g))
+            .Where(g => !string.Equals(g, AppGrouper.Ungrouped, StringComparison.OrdinalIgnoreCase))
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToList();
+        foreach (var g in custom)
+        {
+            if (string.Equals(g, AppScanner.GroupSystem, StringComparison.OrdinalIgnoreCase))
+            {
+                AddChip(CatSystem, AppScanner.GroupSystem, _systemApps.Count, "\uE7B8");
+                continue;
+            }
+            var count = _groupOf.Values.Count(x => string.Equals(x, g, StringComparison.OrdinalIgnoreCase));
+            AddChip("g:" + g, g, count, "\uE8B7");
+        }
+
+        var ungrouped = _groupOf.Values.Count(x => string.Equals(x, AppGrouper.Ungrouped, StringComparison.OrdinalIgnoreCase));
+        if (ungrouped > 0) AddChip("g:" + AppGrouper.Ungrouped, AppGrouper.Ungrouped, ungrouped, "\uE8EC");
+    }
+
+    private void AddChip(string key, string label, int count, string glyph)
+    {
+        var active = string.Equals(_category, key, StringComparison.OrdinalIgnoreCase);
+        var text = new StackPanel { Orientation = Orientation.Horizontal };
+        text.Children.Add(new TextBlock
+        {
+            Text = glyph,
+            FontFamily = new FontFamily("Segoe Fluent Icons, Segoe MDL2 Assets"),
+            FontSize = 12,
+            Margin = new Thickness(0, 0, 6, 0),
+            VerticalAlignment = VerticalAlignment.Center
+        });
+        text.Children.Add(new TextBlock { Text = $"{label} {count}", FontSize = 13 });
+
+        var isGroup = key.StartsWith("g:", StringComparison.Ordinal);
+        var isSystem = string.Equals(key, CatSystem, StringComparison.OrdinalIgnoreCase);
+        var isUngrouped = isGroup && string.Equals(key.Substring(2), AppGrouper.Ungrouped, StringComparison.OrdinalIgnoreCase);
+
+        var chip = new Button
+        {
+            Content = text,
+            Style = (Style)FindResource(active ? "ChipButtonActive" : "ChipButton"),
+            Margin = new Thickness(0, 0, 8, 6),
+            Tag = key,
+            ToolTip = isSystem
+                ? "系统工具：按住拖动可以换位置（这里放的是桌面上没有图标的程序）"
+                : isGroup && !isUngrouped
+                    ? "把应用拖到这里归类；按住拖动可以调整分组顺序"
+                    : null
+        };
+        chip.Click += OnChipClick;
+
+        // 拖到分组胶囊上 = 归入该组；拖到"全部"上 = 恢复自动分组；拖到"系统工具"上 = 只当排序锚点
+        {
+            chip.AllowDrop = true;
+            chip.DragOver += (_, e) =>
+            {
+                // 从桌面拖文件进来：落到哪个分组胶囊就归哪个组（系统工具里放不了用户文件）
+                if (e.Data.GetDataPresent(DataFormats.FileDrop))
+                {
+                    e.Effects = isSystem || !HasDraggable(e.Data) ? DragDropEffects.None : DragDropEffects.Copy;
+                    e.Handled = true;
+                    return;
+                }
+                var movingGroup = DragBus.Group != null;
+                var movingApps = DragBus.All.Count > 0;
+                if (!movingGroup && !movingApps) return;
+                // 图标不能拖进「系统工具」（那里的归属由扫描来源决定），只让胶囊拖动落到这儿
+                if (isSystem && !movingGroup) { e.Effects = DragDropEffects.None; e.Handled = true; return; }
+                e.Effects = DragDropEffects.Move;
+                e.Handled = true;
+            };
+            chip.Drop += (_, e) =>
+            {
+                if (e.Data.GetDataPresent(DataFormats.FileDrop))
+                {
+                    if (isSystem) return;
+                    e.Handled = true;
+                    ImportFiles((string[])e.Data.GetData(DataFormats.FileDrop),
+                        isGroup ? key.Substring(2) : null);     // 「全部」= 自动判定
+                    return;
+                }
+
+                if (isSystem && DragBus.Group == null && DragBus.Folder == null) return;   // 图标拖到系统工具上：不做任何事
+                e.Handled = true;
+
+                // 文件夹只在它自己那个分组里生效：拖整块文件夹压到别的分组胶囊上，什么也不做
+                if (DragBus.Folder != null) return;
+
+                // 案例一：拖的是另一个分组胶囊 → 调顺序
+                if (DragBus.Group != null)
+                {
+                    var moving = DragBus.Group;
+                    var before = isUngrouped || key == CatAll
+                        ? null
+                        : isSystem ? AppScanner.GroupSystem : key.Substring(2);
+                    AppGrouper.MoveGroup(_cfg, moving, before);
+                    ConfigStore.Save(_cfg);
+                    BuildChips();
+                    ApplyFilter();
+                    return;
+                }
+
+                // 案例二：拖的是应用磁贴（可能是一整批框选结果）→ 归类
+                var many = DragBus.All;
+                if (many.Count == 0) return;
+
+                var fromDock = string.Equals(DragBus.Source, "dock", StringComparison.OrdinalIgnoreCase);
+                foreach (var dragged in many)
+                {
+                    if (key == CatAll) AppGrouper.SetGroup(_cfg, dragged, null);        // 回到自动判定
+                    else AppGrouper.SetGroup(_cfg, dragged, key.Substring(2));          // g:<组名>
+
+                    if (fromDock) dragged.Pinned = true;   // 只是归类，别顺手把它从 Dock 上摘掉
+                }
+
+                if (many.Count > 1) ConfigStore.Log($"拖动归类：{many.Count} 个应用 → {key}");
+                ConfigStore.Save(_cfg);
+                _selected.Clear();
+                ApplySelectionVisuals();
+                SplitApps();
+                ApplyFilter();
+            };
+        }
+
+        // 分组胶囊的右键菜单：左移 / 右移 / 删除（「系统工具」只能挪位置、不能删，「全部」「未分组」没这些）
+        if ((isGroup && !isUngrouped) || isSystem)
+        {
+            var name = isSystem ? AppScanner.GroupSystem : key.Substring(2);
+            var menu = new ContextMenu();
+            var miLeft = new MenuItem { Header = "左移一位" };
+            miLeft.Click += (_, _) => NudgeGroup(name, -1);
+            var miRight = new MenuItem { Header = "右移一位" };
+            miRight.Click += (_, _) => NudgeGroup(name, +1);
+            menu.Items.Add(miLeft);
+            menu.Items.Add(miRight);
+            if (!isSystem)
+            {
+                var miRename = new MenuItem { Header = "重命名分组" };
+                miRename.Click += (_, _) => RenameGroup(name);
+                menu.Items.Add(miRename);
+                var miDelete = new MenuItem { Header = "删除分组" };
+                miDelete.Click += (_, _) => DeleteGroup(name);
+                menu.Items.Add(Sep());
+                menu.Items.Add(miDelete);
+            }
+            GuardMenu(menu);
+            _chipMenus[chip] = menu;      // 交给窗口层统一弹，别用 WPF 自带的 ContextMenu（会被空白右键抢）
+
+            // 按住拖动可以换位置
+            var downOnChip = false;
+            Point start = default;
+            chip.PreviewMouseLeftButtonDown += (_, e) =>
+            {
+                downOnChip = true;
+                start = e.GetPosition(this);
+            };
+            chip.PreviewMouseLeftButtonUp += (_, _) => downOnChip = false;
+            chip.PreviewMouseMove += (_, e) =>
+            {
+                if (!downOnChip || e.LeftButton != MouseButtonState.Pressed) return;
+                var p = e.GetPosition(this);
+                if (Math.Abs(p.X - start.X) < 8 && Math.Abs(p.Y - start.Y) < 8) return;
+
+                downOnChip = false;
+                DragBus.BeginGroup(name);
+                try
+                {
+                    DragDrop.DoDragDrop(chip, DragBus.BuildGroup(name), DragDropEffects.Move);
+                }
+                finally
+                {
+                    DragBus.End();
+                }
+            };
+        }
+
+        ChipPanel.Children.Add(chip);
+    }
+
+    private void NudgeGroup(string name, int delta)
+    {
+        var list = _cfg.Groups ?? new List<string>();
+        var idx = list.FindIndex(x => string.Equals(x, name, StringComparison.OrdinalIgnoreCase));
+        if (idx < 0) return;
+        var target = idx + delta;
+        if (target < 0 || target >= list.Count) return;
+
+        var item = list[idx];
+        list.RemoveAt(idx);
+        list.Insert(target, item);
+
+        ConfigStore.Save(_cfg);
+        BuildChips();
+        ApplyFilter();
+    }
+
+    /// <summary>顶栏「固定主界面」按钮的外观跟着 Panel.Locked 走</summary>
+    private void UpdatePinButton()
+    {
+        if (PinButton == null) return;
+        var on = _cfg.Panel.Locked;
+        PinButton.Style = (Style)FindResource(on ? "TopPillActive" : "TopPill");
+        if (PinGlyph != null)
+            PinGlyph.Foreground = new SolidColorBrush(on
+                ? Color.FromArgb(0xFF, 0xE8, 0xF8, 0xFF)
+                : Color.FromArgb(0xE6, 0xFF, 0xFF, 0xFF));
+        PinButton.ToolTip = on
+            ? "已固定：位置会被记住，左键在空白处可框选、右键批量操作；再点一次解除"
+            : "固定主界面：固定后位置会被记住，左键在空白处可框选";
+    }
+
+    private void OnPinClick(object sender, RoutedEventArgs e)
+    {
+        _cfg.Panel.Locked = !_cfg.Panel.Locked;
+
+        // 固定的一刻把当前位置记下来，之后开面板就回到这里（而不是每次都回 Dock 上方）
+        if (_cfg.Panel.Locked)
+        {
+            var hwnd = new WindowInteropHelper(this).Handle;
+            var r = default(Native.RECT);
+            if (hwnd != IntPtr.Zero && Native.GetWindowRect(hwnd, out r))
+            {
+                _cfg.Panel.Free = true;
+                _cfg.Panel.X = r.Left;
+                _cfg.Panel.Y = r.Top;
+            }
+        }
+
+        ConfigStore.Save(_cfg);
+        ConfigStore.Log($"面板固定：{(_cfg.Panel.Locked ? "已固定" : "已解除")} Free={_cfg.Panel.Free} 位置={_cfg.Panel.X},{_cfg.Panel.Y}");
+        UpdatePinButton();
+        RenderPage();
+    }
+
+    private void DeleteGroup(string name)
+    {
+        var count = _groupOf.Values.Count(x => string.Equals(x, name, StringComparison.OrdinalIgnoreCase));
+        _dialogOpen = true;
+        var answer = GlassDialog.Confirm(this,
+            $"删除分组「{name}」？",
+            $"该组的 {count} 个图标会移到「未分组」。",
+            "确定", "取消");
+        _dialogOpen = false;
+        if (!answer) return;
+
+        AppGrouper.RemoveGroup(_cfg, name);
+        ConfigStore.Save(_cfg);
+
+        if (_category.StartsWith("g:", StringComparison.Ordinal) &&
+            string.Equals(_category.Substring(2), name, StringComparison.OrdinalIgnoreCase))
+            _category = CatAll;
+
+        SplitApps();
+        ApplyFilter();
+    }
+
+    /// <summary>重命名分组：顺序表原位替换 + 所有 override 跟着改 + 当前视图跟着改</summary>
+    private void RenameGroup(string oldName)
+    {
+        _dialogOpen = true;
+        var input = TextPrompt.Ask(this, "重命名分组", $"把「{oldName}」改成：", oldName);
+        _dialogOpen = false;
+        if (input == null) return;
+
+        var newName = input.Trim();
+        if (newName.Length == 0 || string.Equals(newName, oldName, StringComparison.OrdinalIgnoreCase)) return;
+
+        if (string.Equals(newName, AppScanner.GroupSystem, StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(newName, AppGrouper.Ungrouped, StringComparison.OrdinalIgnoreCase))
+        {
+            _dialogOpen = true;
+            GlassDialog.Info(this, "这个名字不能用", "「系统工具」和「未分组」是内置分组，换一个名字吧。");
+            _dialogOpen = false;
+            return;
+        }
+
+        var list = _cfg.Groups ??= new List<string>();
+        if (list.Any(g => string.Equals(g, newName, StringComparison.OrdinalIgnoreCase)))
+        {
+            _dialogOpen = true;
+            GlassDialog.Info(this, "已经有同名分组", $"「{newName}」已经存在，换一个名字吧。");
+            _dialogOpen = false;
+            return;
+        }
+
+        var idx = list.FindIndex(x => string.Equals(x, oldName, StringComparison.OrdinalIgnoreCase));
+        if (idx >= 0) list[idx] = newName; else list.Add(newName);   // 原位替换，顺序不动
+
+        _cfg.GroupOverrides ??= new Dictionary<string, string>();
+        foreach (var key in _cfg.GroupOverrides.Keys.ToList())
+        {
+            if (string.Equals(_cfg.GroupOverrides[key], oldName, StringComparison.OrdinalIgnoreCase))
+                _cfg.GroupOverrides[key] = newName;
+        }
+
+        if (_category.StartsWith("g:", StringComparison.Ordinal) &&
+            string.Equals(_category.Substring(2), oldName, StringComparison.OrdinalIgnoreCase))
+            _category = "g:" + newName;
+
+        PanelFolders.RenameGroup(_cfg, oldName, newName);   // 文件夹跟着走，不然会掉到不存在的组里
+
+        _cfg.RemovedGroups ??= new List<string>();
+        _cfg.RemovedGroups.RemoveAll(x => string.Equals(x, newName, StringComparison.OrdinalIgnoreCase));
+
+        ConfigStore.Save(_cfg);
+        ConfigStore.Log($"分组重命名：「{oldName}」→「{newName}」");
+
+        SplitApps();
+        ApplyFilter();
+    }
+
+    private void ApplyFilter()
+    {
+        var q = SearchBox.Text?.Trim() ?? "";
+        SearchHint.Visibility = string.IsNullOrEmpty(q) ? Visibility.Visible : Visibility.Collapsed;
+
+        List<AppEntry> baseList;
+        if (_category == CatSystem) baseList = _systemApps;
+        else if (_category.StartsWith("g:", StringComparison.Ordinal))
+        {
+            var g = _category.Substring(2);
+            baseList = _allApps.Where(a => _groupOf.TryGetValue(a, out var gg) &&
+                                           string.Equals(gg, g, StringComparison.OrdinalIgnoreCase)).ToList();
+        }
+        else baseList = _allApps;
+
+        _filtered = string.IsNullOrEmpty(q)
+            ? baseList
+            : baseList.Where(a => a.Name.Contains(q, StringComparison.CurrentCultureIgnoreCase)).ToList();
+
+        BuildItems(q);
+        RenderPage();
+    }
+
+    /// <summary>把 _filtered 折成"要画的东西"：成文件夹的图标收进一个框里，其余照常</summary>
+    private void BuildItems(string q)
+    {
+        _items = new List<object>();
+
+        // 搜索时把图标原样铺开（要能直接搜到文件夹里的东西）
+        if (!string.IsNullOrEmpty(q))
+        {
+            _items.AddRange(_filtered);
+            return;
+        }
+
+        // 框是"分组自己的东西"：只在它所属分组的视图里折成一块，
+        // 「全部」「系统工具」一律平铺（全部里该看到每个图标的正常排序，而不是某个分组的框）
+        var viewGroup = TargetGroupForCurrentView();
+
+        var placed = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var app in _filtered)
+        {
+            var folder = string.IsNullOrEmpty(viewGroup) ? null : PanelFolders.FolderOf(_cfg, app);
+            if (folder == null || !FolderHasEnoughMembers(folder) ||
+                !string.Equals(folder.Group, viewGroup, StringComparison.OrdinalIgnoreCase))
+            {
+                _items.Add(app);      // 成员不足两个的框不画 / 不在本视图里的框，图标都回到普通磁贴
+                continue;
+            }
+            if (!placed.Add(folder.Id)) continue;   // 一个文件夹只出现一次，位置跟首个成员走
+            _items.Add(folder);
+        }
+
+        // 手工建的空框没有成员，不会经由成员冒出来：只在它自己那个分组视图里补一块占位
+        // （「全部」「系统工具」不显示，免得一个分组里的框跑到别的视图里）。
+        // 放在最前面，刚建完一定在视野里，不用滚。
+        var empties = new List<object>();
+        if (!string.IsNullOrEmpty(viewGroup))
+        {
+            foreach (var f in _cfg.Folders ?? new List<AppFolder>())
+            {
+                if (!f.Manual || placed.Contains(f.Id)) continue;
+                if (f.Members != null && f.Members.Count >= 2) continue;
+                if (string.Equals(f.Group, viewGroup, StringComparison.OrdinalIgnoreCase)) empties.Add(f);
+            }
+        }
+        if (empties.Count > 0) _items.InsertRange(0, empties);
+    }
+
+    /// <summary>这个框至少要有两个能在配置里解析到的成员（手工建的框例外，它可以先空着）</summary>
+    private bool FolderHasEnoughMembers(AppFolder folder)
+    {
+        if (folder?.Manual == true) return true;
+        if (folder?.Members == null) return false;
+        var count = 0;
+        foreach (var id in folder.Members)
+        {
+            if (_cfg.Apps.Any(a => string.Equals(a.Identity, id, StringComparison.OrdinalIgnoreCase)) && ++count >= 2)
+                return true;
+        }
+        return false;
+    }
+
+    // ---------------- 布局 ----------------
+
+    private void OnLoaded(object sender, RoutedEventArgs e)
+    {
+        // 先让窗口自己"空着"出现（Opacity 还是 0），再按屏幕算出物理位置并把桌面截进来当玻璃底。
+        // Dock 有时比面板晚一帧才 Visible，那时算位置会退化成"屏幕居中"，随后再校正就看得见跳一下；
+        // 所以这里先等 Dock 最多 ~200ms，位置算好了才真正显形。
+        Dispatcher.BeginInvoke(new Action(() =>
+        {
+            WaitDockThenLayout(0);
+        }), System.Windows.Threading.DispatcherPriority.Loaded);
+    }
+
+    private void WaitDockThenLayout(int tries)
+    {
+        var dock = Native.FindWindow(null, "GlassDeck Dock");
+        var dockReady = dock != IntPtr.Zero && Native.IsWindowVisible(dock);
+        if (!dockReady && tries < 5)
+        {
+            var t = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(40) };
+            t.Tick += (_, _) =>
+            {
+                t.Stop();
+                WaitDockThenLayout(tries + 1);
+            };
+            t.Start();
+            return;
+        }
+
+        SnapToScreenCenter();
+        ComputePageSize();
+        ApplyFilter();
+        SkinScrollBars(Scroller);
+        RefreshGlass();
+        _ready = true;
+        SearchBox.Focus();
+
+        // 窗口尺寸这一拍才真正落定，再校一次位置（默认要严格贴在 Dock 上方）
+        Dispatcher.BeginInvoke(new Action(() =>
+        {
+            if (!_cfg.Panel.Locked) SnapToCenter();
+        }), System.Windows.Threading.DispatcherPriority.ContextIdle);
+    }
+
+    /// <summary>ScrollViewer 模板里的滚动条吃不到隐式样式，这里显式套上细滚动条样式</summary>
+    private void SkinScrollBars(DependencyObject root)
+    {
+        if (root == null) return;
+        var style = Application.Current?.TryFindResource("ThinScrollBar") as Style;
+        var count = VisualTreeHelper.GetChildrenCount(root);
+        for (var i = 0; i < count; i++)
+        {
+            var child = VisualTreeHelper.GetChild(root, i);
+            if (child is ScrollBar sb && style != null)
+            {
+                sb.Style = style;
+                ConfigStore.Log($"滚动条：{sb.Orientation} 显式样式，宽 {sb.ActualWidth:0.#} → 目标 2");
+            }
+            SkinScrollBars(child);
+        }
+    }
+
+    private void SnapToScreenCenter()
+    {
+        var hwnd = new WindowInteropHelper(this).Handle;
+        if (hwnd == IntPtr.Zero) return;
+
+        // 位置固定（Panel.Locked）时按记住的位置摆（并夹住别让它跑到屏幕外）；
+        // 没固定就每次都回到 Dock 正上方，别因为上次拖过就飘到别处
+        if (_cfg.Panel.Locked && _cfg.Panel.Free && _cfg.Panel.X is { } px && _cfg.Panel.Y is { } py)
+        {
+            var screen = PickScreen();
+            var sz = PanelPixelSize();
+            if (screen != null && sz.W > 0)
+            {
+                var w = sz.W;
+                var h = sz.H;
+                var wa = screen.WorkingArea;
+                var x = Math.Clamp(px, wa.X + 8, Math.Max(wa.X + 8, wa.Right - w - 8));
+                var y = Math.Clamp(py, wa.Y + 8, Math.Max(wa.Y + 8, wa.Bottom - h - 8));
+                Native.SetWindowPos(hwnd, Native.HWND_NOTOPMOST, x, y, 0, 0, Native.SWP_NOSIZE | Native.SWP_NOACTIVATE);
+                return;
+            }
+        }
+
+        SnapToCenter();
+    }
+
+    /// <summary>面板跟随 Dock 所在的显示器，不跟着鼠标乱跳（避免弹到正在用的副屏上）</summary>
+    private System.Windows.Forms.Screen PickScreen()
+    {
+        var screens = System.Windows.Forms.Screen.AllScreens;
+        if (screens.Length == 0) return null;
+
+        var idx = _cfg.Placement.MonitorIndex;
+        if (idx == -1) return screens.FirstOrDefault(s => s.Primary) ?? screens[0];
+        if (idx == -2) return screens.FirstOrDefault(s => !s.Primary) ?? screens[0];
+        if (idx >= 0 && idx < screens.Length) return screens[idx];
+        return screens.FirstOrDefault(s => s.Primary) ?? screens[0];
+    }
+
+    // ---------------- 拖动定位 ----------------
+
+    private Native.POINT _dragFrom;
+    private int _dragBaseX, _dragBaseY;
+    private bool _dragging, _dragMoved;
+
+    private void OnWindowMouseDown(object sender, MouseButtonEventArgs e)
+    {
+        if (e.ChangedButton != MouseButton.Left || e.ClickCount != 1) return;
+        if (IsInteractive(e.OriginalSource as DependencyObject)) return;
+
+        // 位置固定时：左键改用来框选（多选后右键批量操作），不再拖动窗口
+        if (_cfg.Panel.Locked)
+        {
+            _marqueeOn = true;
+            _marqueeMoved = false;
+            _marqueeFrom = e.GetPosition(this);
+            MarqueeBox.Visibility = Visibility.Collapsed;
+            CaptureMouse();
+            e.Handled = true;
+            return;
+        }
+
+        var hwnd = new WindowInteropHelper(this).Handle;
+        var r = default(Native.RECT);
+        if (hwnd == IntPtr.Zero || !Native.GetWindowRect(hwnd, out r)) return;
+        if (!Native.GetCursorPos(out _dragFrom)) return;
+
+        _dragBaseX = r.Left;
+        _dragBaseY = r.Top;
+        _dragging = true;
+        _dragMoved = false;
+        SuspendGlass();          // 快照位图会跟着窗口走，拖动期间先换成纯色
+        CaptureMouse();
+        e.Handled = true;
+    }
+
+    private void OnWindowMouseMove(object sender, MouseEventArgs e)
+    {
+        if (_marqueeOn)
+        {
+            var to = e.GetPosition(this);
+            if (!_marqueeMoved && Math.Abs(to.X - _marqueeFrom.X) + Math.Abs(to.Y - _marqueeFrom.Y) < 5) return;
+            _marqueeMoved = true;
+            DrawMarquee(_marqueeFrom, to);
+            return;
+        }
+
+        if (!_dragging) return;
+        if (!Native.GetCursorPos(out var p)) return;
+
+        var dx = p.X - _dragFrom.X;
+        var dy = p.Y - _dragFrom.Y;
+        if (!_dragMoved && Math.Abs(dx) + Math.Abs(dy) < 4) return;   // 手抖不过门槛
+        _dragMoved = true;
+
+        var hwnd = new WindowInteropHelper(this).Handle;
+        Native.SetWindowPos(hwnd, Native.HWND_NOTOPMOST, _dragBaseX + dx, _dragBaseY + dy, 0, 0,
+            Native.SWP_NOSIZE | Native.SWP_NOACTIVATE);
+        RetargetGlass();          // 背景钉在桌面：窗口走到哪就看到哪一块
+    }
+
+    private void OnWindowMouseUp(object sender, MouseButtonEventArgs e)
+    {
+        if (_marqueeOn)
+        {
+            _marqueeOn = false;
+            ReleaseMouseCapture();
+            MarqueeBox.Visibility = Visibility.Collapsed;
+            if (_marqueeMoved) SelectInMarquee(_marqueeFrom, e.GetPosition(this));
+            else ClearSelection();      // 空白处单击 = 取消选择
+            return;
+        }
+
+        if (!_dragging) return;
+        _dragging = false;
+        ReleaseMouseCapture();
+        if (_dragMoved) SavePanelPosition();
+        RetargetGlass();          // 底图本来就钉在桌面上，收手只需同步一次，不必重截（不会闪）
+    }
+
+    /// <summary>开始拖动：底图是"钉在桌面"的，不需要换纯色，只要保证 Viewbox 与当前位置同步</summary>
+    private void SuspendGlass()
+    {
+        if (BackdropService.Current != null) { RetargetGlass(); return; }
+        try
+        {
+            // 没抓到整屏底图（极少见）才退化成纯色，避免快照跟着窗口跑
+            GlassImage.Background = new SolidColorBrush(Color.FromArgb(255, 14, 18, 23));
+        }
+        catch { }
+    }
+
+    // ---------------- 框选多选 ----------------
+
+    private void DrawMarquee(Point a, Point b)
+    {
+        var x = Math.Min(a.X, b.X);
+        var y = Math.Min(a.Y, b.Y);
+        var w = Math.Abs(a.X - b.X);
+        var h = Math.Abs(a.Y - b.Y);
+        Canvas.SetLeft(MarqueeBox, x);
+        Canvas.SetTop(MarqueeBox, y);
+        MarqueeBox.Width = w;
+        MarqueeBox.Height = h;
+        MarqueeBox.Visibility = Visibility.Visible;
+    }
+
+    private void SelectInMarquee(Point a, Point b)
+    {
+        var rect = new Rect(a, b);
+        _selected.Clear();
+
+        var hostOrigin = ItemsHost.TransformToAncestor(this).Transform(new Point(0, 0));
+        var colsHit = new HashSet<int>();     // 选区实际盖到的列（按图标落在哪列算，不看框的边缘）
+
+        foreach (var kv in _tileFor)
+        {
+            var tile = kv.Value;
+            if (!tile.IsVisible) continue;
+            try
+            {
+                var origin = tile.TransformToAncestor(this).Transform(new Point(0, 0));
+                var box = new Rect(origin, new Size(tile.ActualWidth, tile.ActualHeight));
+                if (!rect.IntersectsWith(box)) continue;
+
+                _selected.Add(kv.Key);
+
+                // 记下被选中的图标各占哪一列：框出 2×2 就是 2 列，形状跟框选一致
+                var col = (int)Math.Round((origin.X - hostOrigin.X) / Math.Max(1, _tileW));
+                colsHit.Add(col);
+            }
+            catch { }
+        }
+
+        // 列数 = 选中图标真正跨了几列。以前把选框自身的左右边缘也并进来，
+        // 框稍微多压一点就会多算一列，2×2 的选区变成 3×2。
+        _selCols = _selected.Count == 0 ? 0 : Math.Max(1, Math.Min(6, colsHit.Count));
+
+        ApplySelectionVisuals();
+        ConfigStore.Log($"面板框选：{_selected.Count} 个（选区块 {_selCols} 列）");
+    }
+
+    private void ClearSelection()
+    {
+        if (_selected.Count == 0) return;
+        _selected.Clear();
+        ApplySelectionVisuals();
+    }
+
+    private static readonly Brush SelectedBrush = new SolidColorBrush(Color.FromArgb(48, 143, 227, 255));
+
+    private void ApplySelectionVisuals()
+    {
+        foreach (var kv in _tileFor)
+        {
+            var on = _selected.Contains(kv.Key);
+            kv.Value.Background = on ? SelectedBrush : Brushes.Transparent;
+            kv.Value.BorderBrush = on
+                ? new SolidColorBrush(Color.FromArgb(170, 143, 227, 255))
+                : Brushes.Transparent;
+        }
+    }
+
+    /// <summary>按钮/输入框/滑杆/图标磁贴这些要留给它们自己，不能当成拖动手柄</summary>
+    private static bool IsInteractive(DependencyObject src)
+    {
+        var node = src;
+        var guard = 0;
+        while (node != null && guard++ < 40)
+        {
+            if (node is Button || node is TextBoxBase || node is Slider || node is Thumb) return true;
+            if (node is FrameworkElement fe && string.Equals(fe.Tag as string, "nodrag", StringComparison.Ordinal)) return true;
+            node = VisualTreeHelper.GetParent(node);
+        }
+        return false;
+    }
+
+    private void SavePanelPosition()
+    {
+        var hwnd = new WindowInteropHelper(this).Handle;
+        var r = default(Native.RECT);
+        if (hwnd == IntPtr.Zero || !Native.GetWindowRect(hwnd, out r)) return;
+
+        _cfg.Panel.Free = true;
+        _cfg.Panel.X = r.Left;
+        _cfg.Panel.Y = r.Top;
+        ConfigStore.Save(_cfg);
+
+        // 只改背景图的取景框，不重截屏幕——重截会先把背景清空，拖动松手就会闪一下
+        RetargetGlass();
+    }
+
+    /// <summary>清掉记忆的位置，回到该屏居中</summary>
+    /// <summary>回到屏幕居中（设置里的「主界面居中」直接调它）</summary>
+    public void Recenter() => ResetPanelPosition();
+
+    private void ResetPanelPosition()
+    {
+        _cfg.Panel.Free = false;
+        _cfg.Panel.X = null;
+        _cfg.Panel.Y = null;
+        ConfigStore.Save(_cfg);
+        SnapToCenter();
+        RefreshGlass();
+    }
+
+    /// <summary>面板的物理像素尺寸：按 Width/Height + DPI 算，别用 GetWindowRect（布局没跑完时是旧值）</summary>
+    private (int W, int H) PanelPixelSize()
+    {
+        var dpi = VisualTreeHelper.GetDpi(this);
+        var w = double.IsNaN(Width) ? 0 : Width * dpi.DpiScaleX;
+        var h = double.IsNaN(Height) ? 0 : Height * dpi.DpiScaleY;
+        if (w > 0 && h > 0) return ((int)Math.Round(w), (int)Math.Round(h));
+
+        var hwnd = new WindowInteropHelper(this).Handle;
+        var r = default(Native.RECT);
+        if (hwnd != IntPtr.Zero && Native.GetWindowRect(hwnd, out r))
+            return (r.Right - r.Left, r.Bottom - r.Top);
+        return (0, 0);
+    }
+
+    private void SnapToCenter()
+    {
+        var hwnd = new WindowInteropHelper(this).Handle;
+        var screen = PickScreen();
+        if (hwnd == IntPtr.Zero || screen == null) return;
+
+        var sz = PanelPixelSize();
+        if (sz.W <= 0) return;
+        var w = sz.W;
+        var h = sz.H;
+
+        // 默认贴着 Dock 出现：水平对齐 Dock 中心、底边落在 Dock 上方一点点
+        var dock = Native.FindWindow(null, "GlassDeck Dock");
+        if (dock != IntPtr.Zero && Native.IsWindowVisible(dock))
+        {
+            var dr = default(Native.RECT);
+            if (Native.GetWindowRect(dock, out dr))
+            {
+                // 按 Dock 实际所在的屏来算边界——Dock 在副屏时不能拿主屏工作区去夹，
+                // 否则面板会被挤到主屏的边上（"卡在边角"）
+                var dockScreen = System.Windows.Forms.Screen.FromRectangle(
+                    new System.Drawing.Rectangle(dr.Left, dr.Top, Math.Max(1, dr.Right - dr.Left),
+                                                 Math.Max(1, dr.Bottom - dr.Top)));
+                var wa0 = (dockScreen ?? screen).WorkingArea;
+
+                var dx = dr.Left + (dr.Right - dr.Left - w) / 2;
+                var dy = dr.Top - h - 12;
+                dx = Math.Clamp(dx, wa0.X + 8, Math.Max(wa0.X + 8, wa0.Right - w - 8));
+                dy = Math.Clamp(dy, wa0.Y + 8, Math.Max(wa0.Y + 8, wa0.Bottom - h - 8));
+                Native.SetWindowPos(hwnd, Native.HWND_NOTOPMOST, dx, dy, 0, 0, Native.SWP_NOSIZE | Native.SWP_NOACTIVATE);
+                ConfigStore.Log($"面板定位：贴 Dock 上方 屏{dockScreen?.DeviceName.Trim()} {dx},{dy} {w}x{h} dock={dr.Left},{dr.Top}");
+                return;
+            }
+        }
+
+        var wa = screen.WorkingArea;
+        var x = wa.X + (wa.Width - w) / 2;
+        var y = wa.Y + Math.Max(0, (wa.Height - h) / 2 - 20);
+        Native.SetWindowPos(hwnd, Native.HWND_NOTOPMOST, x, y, 0, 0, Native.SWP_NOSIZE | Native.SWP_NOACTIVATE);
+    }
+
+    private void ComputePageSize()
+    {
+        var availW = ItemsHost.ActualWidth > 0 ? ItemsHost.ActualWidth : Math.Max(200, Width - 60);
+        var availH = ItemsHost.ActualHeight > 0 ? ItemsHost.ActualHeight : Math.Max(200, Height - 170);
+
+        _tileW = Math.Max(76, (int)Math.Round(_cfg.Panel.IconPx * 1.85)) + 8;
+        _tileH = _cfg.Panel.IconPx + 46;
+
+        ItemsHost.CellWidth = _tileW;      // 图标区按网格列堆叠，框占 3 列、N 行
+        ItemsHost.CellHeight = _tileH;
+
+        _ = availW; _ = availH;   // 连续滚动不需要分页，宽高只为磁贴尺寸服务
+    }
+
+    private void RenderPage()
+    {
+        _renderToken++;
+        var token = _renderToken;
+
+        ItemsHost.Children.Clear();
+        _tileFor.Clear();
+        _folderBlocks.Clear();
+        _selected.Clear();
+
+        CountText.Text = _cfg.Panel.Locked
+            ? $"{_items.Count} 项 ｜ 左键拖动可框选，右键批量操作"
+            : $"{_items.Count} 项";
+        Scroller.ScrollToTop();
+
+        if (_items.Count == 0)
+        {
+            ItemsHost.Children.Add(MakeEmptyHint());
+            return;
+        }
+
+        // 图标按需解码，一次全建会把开面板卡住；先铺一屏，剩下的空闲批一点一点补
+        var i = 0;
+        void AppendChunk()
+        {
+            if (token != _renderToken) return;
+            var end = Math.Min(_items.Count, i + 60);
+            for (; i < end; i++)
+            {
+                var item = _items[i];
+                ItemsHost.Children.Add(item is AppFolder folder
+                    ? MakeFolderBlock(folder)
+                    : MakeTile((AppEntry)item));
+            }
+            if (i < _items.Count)
+                Dispatcher.BeginInvoke(new Action(AppendChunk), System.Windows.Threading.DispatcherPriority.Background);
+        }
+        AppendChunk();
+    }
+
+    private FrameworkElement MakeEmptyHint()
+    {
+        var tb = new TextBlock
+        {
+            Text = "没有匹配的应用",
+            Foreground = new SolidColorBrush(Color.FromArgb(120, 255, 255, 255)),
+            FontSize = 13,
+            Margin = new Thickness(12)
+        };
+        return tb;
+    }
+
+    private FrameworkElement MakeTile(AppEntry app)
+    {
+        var px = _cfg.Panel.IconPx;
+
+        var image = new Image
+        {
+            Width = px,
+            Height = px,
+            Stretch = Stretch.Uniform,
+            SnapsToDevicePixels = true
+        };
+        RenderOptions.SetBitmapScalingMode(image, BitmapScalingMode.HighQuality);
+
+        var bmp = IconService.Get(IconKey(app), Math.Max(64, px * 2));
+        FrameworkElement visual;
+        if (bmp != null)
+        {
+            image.Source = bmp;
+            visual = image;
+        }
+        else
+        {
+            visual = new Border
+            {
+                Width = px - 2,
+                Height = px - 2,
+                CornerRadius = new CornerRadius(px * 0.22),
+                Background = new SolidColorBrush(LetterColor(app.Name)),
+                Child = new TextBlock
+                {
+                    Text = FirstLetter(app.Name),
+                    FontSize = px * 0.46,
+                    FontWeight = FontWeights.SemiBold,
+                    Foreground = new SolidColorBrush(Color.FromArgb(235, 255, 255, 255)),
+                    HorizontalAlignment = HorizontalAlignment.Center,
+                    VerticalAlignment = VerticalAlignment.Center
+                }
+            };
+        }
+
+        var stack = new StackPanel { HorizontalAlignment = HorizontalAlignment.Center };
+        stack.Children.Add(new Grid { Width = px, Height = px, Children = { visual } });
+        stack.Children.Add(new TextBlock
+        {
+            Text = app.Name,
+            Foreground = new SolidColorBrush(Color.FromArgb(215, 255, 255, 255)),
+            FontSize = 11.5,
+            TextAlignment = TextAlignment.Center,
+            TextTrimming = TextTrimming.CharacterEllipsis,
+            MaxWidth = _tileW - 10,
+            Margin = new Thickness(0, 7, 0, 0)
+        });
+
+        var tile = new Border
+        {
+            Width = _tileW - 8,
+            Height = _tileH - 8,
+            CornerRadius = new CornerRadius(12),
+            Background = Brushes.Transparent,
+            BorderBrush = Brushes.Transparent,
+            BorderThickness = new Thickness(1),
+            Padding = new Thickness(6, 8, 6, 6),
+            Margin = new Thickness(4),
+            Child = stack,
+            ToolTip = app.Name,
+            Cursor = Cursors.Hand,
+            VerticalAlignment = VerticalAlignment.Top,   // 同一行里有高 3 行的文件夹框时，别被居中挤下去
+            Tag = "nodrag"
+        };
+        _tileFor[app] = tile;
+
+        tile.MouseEnter += (_, _) =>
+        {
+            if (_selected.Contains(app)) return;
+            tile.Background = new SolidColorBrush(Color.FromArgb(20, 255, 255, 255));
+        };
+        tile.MouseLeave += (_, _) => tile.Background = _selected.Contains(app) ? SelectedBrush : Brushes.Transparent;
+        tile.MouseLeftButtonUp += (_, e) =>
+        {
+            e.Handled = true;
+            if (_dragged) return;          // 拖完松手不要顺手把应用启动了
+            var ok = Launcher.Launch(app);
+            if (ok) ClosePanel();
+        };
+
+        // ---- 拖动：面板内排序 / 拖到 Dock 固定 / 把 Dock 图标拖下来取消固定 ----
+        tile.MouseLeftButtonDown += (_, e) =>
+        {
+            _dragStart = e.GetPosition(this);
+            _dragged = false;
+            // 不设 e.Handled，窗口的拖动逻辑会自己判断 Tag=nodrag 跳过
+        };
+        tile.MouseMove += (_, e) =>
+        {
+            if (e.LeftButton != MouseButtonState.Pressed) return;
+            var p = e.GetPosition(this);
+            if (Math.Abs(p.X - _dragStart.X) < 12 && Math.Abs(p.Y - _dragStart.Y) < 12) return;
+
+            _dragged = true;
+            _dragActive = true;
+            // 框选过就整批拖走：把选区一起丢到分组胶囊上
+            var many = _selected.Count > 1 && _selected.Contains(app)
+                ? _selected.ToList()
+                : new List<AppEntry> { app };
+            DragBus.BeginMany(many, "panel");
+            try
+            {
+                DragDrop.DoDragDrop(tile, DragBus.Build(), DragDropEffects.Move);
+            }
+            finally
+            {
+                _dragActive = false;
+                DragBus.End();
+                tile.Background = Brushes.Transparent;
+            }
+        };
+
+        tile.AllowDrop = true;
+        tile.DragEnter += (_, e) =>
+        {
+            if (e.Data.GetDataPresent(DataFormats.FileDrop))
+            {
+                // 磁贴自己带 AllowDrop，外部文件进来时这里若不定 Effects，
+                // 光标会一直是"禁止"——必须在这里也给 Copy
+                e.Effects = HasDraggable(e.Data) ? DragDropEffects.Copy : DragDropEffects.None;
+                if (e.Effects == DragDropEffects.Copy)
+                    tile.Background = new SolidColorBrush(Color.FromArgb(46, 143, 227, 255));
+                e.Handled = true;
+                return;
+            }
+            if (DragBus.App == null && DragBus.Folder == null) return;
+            e.Effects = DragDropEffects.Move;
+            tile.Background = new SolidColorBrush(Color.FromArgb(46, 143, 227, 255));
+            e.Handled = true;
+        };
+        tile.DragLeave += (_, _) => tile.Background = Brushes.Transparent;
+        tile.DragOver += (_, e) =>
+        {
+            if (e.Data.GetDataPresent(DataFormats.FileDrop))
+            {
+                e.Effects = HasDraggable(e.Data) ? DragDropEffects.Copy : DragDropEffects.None;
+                e.Handled = true;
+                return;
+            }
+            if (DragBus.App == null && DragBus.Folder == null) return;
+            e.Effects = DragDropEffects.Move;
+            e.Handled = true;
+        };
+        tile.Drop += (_, e) =>
+        {
+            if (e.Data.GetDataPresent(DataFormats.FileDrop))
+            {
+                e.Handled = true;
+                tile.Background = Brushes.Transparent;
+                // 落在哪个图标上，就归到那个图标所属的分组
+                var group = _groupOf.TryGetValue(app, out var g) ? g : TargetGroupForCurrentView();
+                ImportFiles((string[])e.Data.GetData(DataFormats.FileDrop), group);
+                return;
+            }
+
+            e.Handled = true;
+            tile.Background = Brushes.Transparent;
+
+            // 整块文件夹落到某个图标上 → 按"往下拖排后面 / 往上拖排前面"，落点是最后一个就排到末尾
+            if (DragBus.Folder != null)
+            {
+                MoveFolderNear(DragBus.Folder, app.Identity, FolderMovingForward(DragBus.Folder, app.Identity));
+                return;
+            }
+
+            // 从框里拖出来，落在别的图标上 → 先移出文件夹再排位
+            if (DragBus.FromFolder != null)
+            {
+                var source = PanelFolders.Find(_cfg, DragBus.FromFolder);
+                if (source?.Members != null)
+                {
+                    foreach (var draggedApp in DragBus.All)
+                        source.Members.RemoveAll(m => string.Equals(m, draggedApp.Identity, StringComparison.OrdinalIgnoreCase));
+                    ConfigStore.Save(_cfg);
+                    ConfigStore.Log($"移出文件夹：{DragBus.All.Count} 个 ← {source.Name}（剩 {source.Members.Count} 个）");
+                }
+            }
+            var dragged = DragBus.App;
+            if (dragged == null || dragged == app) return;
+            // 一次拖一批时不按"排到谁前面"处理，交给分组胶囊那条路
+            if (DragBus.All.Count > 1) return;
+
+            var fromDock = string.Equals(DragBus.Source, "dock", StringComparison.OrdinalIgnoreCase);
+            if (fromDock)
+            {
+                // 从 Dock 拖到面板 = 不要这个图标了
+                dragged.Pinned = false;
+                AppOrder.SyncDockOrder(_cfg);
+                ConfigStore.Save(_cfg);
+                _onDockChanged();
+                Reload();
+                return;
+            }
+
+            // 面板内排序：往下拖排到落点后面，往上拖排到落点前面
+            MoveBeforeOrAfter(dragged, app);
+            ConfigStore.Save(_cfg);
+            SplitApps();
+            ApplyFilter();     // 只重排面板，不重建 Dock：底栏不会跟着闪
+        };
+
+        var menu = BuildAppMenu(app);
+        GuardMenu(menu);
+
+        // 右键自己接管：磁贴上的鼠标事件在多屏/高 DPI 下偶发收不到，这里按坐标命中判定
+        tile.MouseRightButtonUp += (_, e) =>
+        {
+            e.Handled = true;
+            var at = e.GetPosition(this);
+            if (_selected.Count > 1 && _selected.Contains(app))
+                ShowMenuAt(at, BuildSelectionMenu());
+            else
+                ShowMenuAt(at, menu);
+        };
+
+        return tile;
+    }
+
+    // ---------------- 文件夹（在图标区里框出一块区域） ----------------
+
+    /// <summary>展开态：在图标区框出一块固定 3 列 × 至少 3 行的区域，标题在框顶，右上角收起箭头</summary>
+    private FrameworkElement MakeFolderBlock(AppFolder folder)
+    {
+        var cols = Math.Max(1, Math.Min(6, folder.Cols <= 0 ? 3 : folder.Cols));   // 列数跟着当初框选的形状走
+        var members = (folder.Members ?? new List<string>())
+            .Select(id => _cfg.Apps.FirstOrDefault(a => string.Equals(a.Identity, id, StringComparison.OrdinalIgnoreCase)))
+            .Where(a => a != null)
+            .ToList();
+
+        // 高度：手工设过 Rows 就按它（至少得装得下成员），没设就按成员数算；空框永远是 1 行起
+        var needRows = members.Count == 0 ? 1 : (members.Count + cols - 1) / cols;
+        var rows = Math.Max(needRows, Math.Max(0, Math.Min(6, folder.Rows)));
+        if (rows < 1) rows = 1;
+
+        var grid = new Grid { Width = cols * _tileW, HorizontalAlignment = HorizontalAlignment.Left };
+        for (var c = 0; c < cols; c++)
+            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(_tileW) });
+        for (var r = 0; r < rows; r++)
+            grid.RowDefinitions.Add(new RowDefinition { Height = new GridLength(_tileH) });
+
+        if (members.Count == 0)
+        {
+            var hint = new StackPanel
+            {
+                HorizontalAlignment = HorizontalAlignment.Center,
+                VerticalAlignment = VerticalAlignment.Center,
+                Margin = new Thickness(4)
+            };
+            hint.Children.Add(new TextBlock
+            {
+                Text = "＋",
+                FontSize = 22,
+                Foreground = new SolidColorBrush(Color.FromArgb(150, 255, 255, 255)),
+                HorizontalAlignment = HorizontalAlignment.Center
+            });
+            hint.Children.Add(new TextBlock
+            {
+                Text = "拖图标进来",
+                FontSize = 10.5,
+                Foreground = new SolidColorBrush(Color.FromArgb(130, 255, 255, 255)),
+                TextAlignment = TextAlignment.Center,
+                Margin = new Thickness(0, 2, 0, 0)
+            });
+            grid.Children.Add(hint);
+            ConfigStore.Log($"空文件夹占位：{folder.Name}（{folder.Group}）");
+        }
+
+        for (var i = 0; i < members.Count; i++)
+        {
+            var cell = MakeFolderMemberTile(members[i], folder);
+            Grid.SetRow(cell, i / cols);
+            Grid.SetColumn(cell, i % cols);
+            grid.Children.Add(cell);
+        }
+
+        var block = new Border
+        {
+            CornerRadius = new CornerRadius(14),
+            Background = new SolidColorBrush(Color.FromArgb(16, 255, 255, 255)),
+            BorderBrush = new SolidColorBrush(Color.FromArgb(58, 255, 255, 255)),
+            BorderThickness = new Thickness(1),
+            Padding = new Thickness(1),
+            // 每块四周留 3px：两块相邻的框不会糊在一起，鼠标也不会误判点到隔壁框
+            Margin = new Thickness(3),
+            Width = cols * _tileW - 6,
+            Height = rows * _tileH - 6,
+            ClipToBounds = true,
+            Child = grid,
+            Cursor = Cursors.Hand,
+            Tag = "nodrag",
+            ToolTip = members.Count == 0
+                ? "空文件夹 · 把图标拖进来"
+                : $"{members.Count} 个图标 · 拖整块可换位置，拖图标可换顺序或拖出框"
+        };
+        MasonryPanel.SetCols(block, cols);
+        MasonryPanel.SetSlots(block, rows);
+        block.ContextMenu = BuildFolderMenu(folder);
+        _folderBlocks.Add(block);
+
+        // 右键框（包括空白格）也能解散/重命名
+        block.MouseRightButtonUp += (_, e) =>
+        {
+            e.Handled = true;
+            ShowMenuAt(e.GetPosition(this), BuildFolderMenu(folder));
+        };
+
+        // 按住框顶拖 = 把整块挪到别的图标前面
+        var downAt = default(Point);
+        var down = false;
+        block.MouseLeftButtonDown += (_, e) =>
+        {
+            down = true;
+            downAt = e.GetPosition(this);
+        };
+        block.MouseLeftButtonUp += (_, _) => down = false;
+        block.MouseMove += (_, e) =>
+        {
+            if (!down || e.LeftButton != MouseButtonState.Pressed) return;
+            var p = e.GetPosition(this);
+            if (Math.Abs(p.X - downAt.X) < 10 && Math.Abs(p.Y - downAt.Y) < 10) return;
+            down = false;
+            _dragActive = true;
+            DragBus.BeginFolder(folder.Id);
+            try
+            {
+                DragDrop.DoDragDrop(block, DragBus.BuildFolder(folder.Id), DragDropEffects.Move);
+            }
+            finally
+            {
+                _dragActive = false;
+                DragBus.End();
+            }
+        };
+
+        // 框本身也是拖放目标：拖进来的图标落到框里
+        block.AllowDrop = true;
+        block.DragOver += (_, e) =>
+        {
+            if (e.Data.GetDataPresent(DataFormats.FileDrop))
+            {
+                e.Effects = HasDraggable(e.Data) ? DragDropEffects.Copy : DragDropEffects.None;
+                e.Handled = true;
+                return;
+            }
+            if (DragBus.All.Count == 0 && DragBus.Folder == null) return;
+            e.Effects = DragDropEffects.Move;
+            block.BorderBrush = new SolidColorBrush(Color.FromArgb(120, 143, 227, 255));
+            e.Handled = true;
+        };
+        block.DragLeave += (_, _) => block.BorderBrush = new SolidColorBrush(Color.FromArgb(58, 255, 255, 255));
+        block.Drop += (_, e) =>
+        {
+            e.Handled = true;
+            block.BorderBrush = new SolidColorBrush(Color.FromArgb(58, 255, 255, 255));
+
+            if (e.Data.GetDataPresent(DataFormats.FileDrop))
+            {
+                ImportFiles((string[])e.Data.GetData(DataFormats.FileDrop), folder.Group);
+                return;
+            }
+
+            if (DragBus.Folder != null && !string.Equals(DragBus.Folder, folder.Id, StringComparison.OrdinalIgnoreCase))
+            {
+                // 整块压到另一块上：按"往下拖排后面 / 往上拖排前面"（压最后一块的下面就排到末尾）
+                var anchorId = folder.Members?.FirstOrDefault();
+                if (anchorId != null)
+                    MoveFolderNear(DragBus.Folder, anchorId, FolderMovingForward(DragBus.Folder, anchorId));
+                return;
+            }
+
+            // 框外的图标压到框上 = 收进这个框（不管是同组还是从别处拖来的，拖进来就是要放进去）
+            if (DragBus.Folder == null)
+            {
+                var draggedApp = DragBus.App;
+                if (draggedApp != null && InFolder(draggedApp, folder)) return;   // 本来就在这个框里
+            }
+
+            DropIntoFolder(folder, null);
+        };
+
+        return block;
+    }
+
+    /// <summary>这个图标是不是已经在这个框里了（成员表里有它，或者拖起来的来源就是它）</summary>
+    private bool InFolder(AppEntry app, AppFolder folder)
+    {
+        if (folder?.Id == null) return false;
+        if (string.Equals(DragBus.FromFolder, folder.Id, StringComparison.OrdinalIgnoreCase)) return true;
+        return folder.Members != null && folder.Members.Any(m => SameId(m, app.Identity));
+    }
+
+    /// <summary>框内换顺序：改的是框里的成员顺序（框按这个顺序铺格子），不动面板全局顺序</summary>
+    private void ReorderInFolder(AppFolder folder, AppEntry dragged, AppEntry target)
+    {
+        var members = folder.Members ??= new List<string>();
+        var from = members.FindIndex(m => SameId(m, dragged.Identity));
+        var to = members.FindIndex(m => SameId(m, target.Identity));
+        if (from < 0 || to < 0 || from == to) return;
+
+        var forward = from < to;                     // 往下拖 = 排到落点后面
+        members.RemoveAt(from);
+        var at = members.FindIndex(m => SameId(m, target.Identity));
+        if (at < 0) at = members.Count;
+        members.Insert(forward ? Math.Min(members.Count, at + 1) : at, dragged.Identity);
+
+        ConfigStore.Save(_cfg);
+        ConfigStore.Log($"框内排序：{dragged.Name} → {target.Name} 的{(forward ? "后面" : "前面")}（{folder.Name} 共 {members.Count} 个）");
+        SplitApps();
+        ApplyFilter();
+    }
+
+    /// <summary>当前面板上看到的一串"位置锚"：普通图标是它自己，文件夹框用它实际排在最先的那个成员</summary>
+    private List<string> ViewAnchors()
+    {
+        var list = new List<string>();
+        foreach (var item in _items)
+        {
+            if (item is AppEntry a) list.Add(a.Identity);
+            else if (item is AppFolder f && f.Members != null && f.Members.Count > 0) list.Add(FolderAnchor(f));
+        }
+        return list;
+    }
+
+    /// <summary>
+    /// 框在面板上的位置由"整组里排在最前的那个成员"决定（渲染时第一个被扫到的成员就成块），
+    /// 所以锚必须按 PanelOrder 取最早的那个，不能死认 Members[0]（框内换过顺序后两者会不一致）。
+    /// </summary>
+    private string FolderAnchor(AppFolder f)
+    {
+        if (f?.Members == null || f.Members.Count == 0) return null;
+        var order = _cfg.PanelOrder ?? new List<string>();
+        var best = f.Members[0];
+        var bestIdx = int.MaxValue;
+        foreach (var m in f.Members)
+        {
+            var i = order.FindIndex(x => SameId(x, m));
+            if (i >= 0 && i < bestIdx) { bestIdx = i; best = m; }
+        }
+        return best;
+    }
+
+    private static bool SameId(string a, string b) => string.Equals(a, b, StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>这个图标在面板上占的位置由谁代表：在框里就是那个框的锚（整组里排最前的成员）</summary>
+    private string AnchorOf(AppEntry app)
+    {
+        var folder = PanelFolders.FolderOf(_cfg, app);
+        if (folder?.Members != null && folder.Members.Count > 0) return FolderAnchor(folder);
+        return app.Identity;
+    }
+
+    /// <summary>拖动的图标原本是不是在落点之前（往下拖）</summary>
+    private bool IsMovingForward(AppEntry dragged, AppEntry target)
+    {
+        var anchors = ViewAnchors();     // 按"界面上实际看到的顺序"比，跳过框里被折叠的那些成员
+        var a = anchors.FindIndex(x => SameId(x, AnchorOf(dragged)));
+        var b = anchors.FindIndex(x => SameId(x, AnchorOf(target)));
+        return a >= 0 && b >= 0 && a < b;
+    }
+
+    /// <summary>往下拖时"排到落点后面"用的锚点：界面上落点的下一个位置；没有下一个就 null（= 排到末尾）</summary>
+    private string AfterAnchor(AppEntry target)
+    {
+        var anchors = ViewAnchors();
+        var idx = anchors.FindIndex(x => SameId(x, AnchorOf(target)));
+        if (idx < 0) return target.Identity;
+        return idx + 1 < anchors.Count ? anchors[idx + 1] : null;
+    }
+
+    /// <summary>把图标按"落点前面/后面"插进面板顺序：往下拖排到落点后面，往上拖排到落点前面</summary>
+    private void MoveBeforeOrAfter(AppEntry dragged, AppEntry target)
+    {
+        var forward = IsMovingForward(dragged, target);
+        var anchor = forward ? AfterAnchor(target) : AnchorOf(target);
+        AppOrder.MoveInPanel(_cfg, dragged.Identity, anchor, _filtered.Select(x => x.Identity));
+        ConfigStore.Log($"面板排序：{dragged.Name} → 落点 {target.Name} 的{(forward ? "后面" : "前面")}（锚 {(anchor == null ? "末尾" : anchor)}）");
+    }
+
+    /// <summary>把一个图标拖进文件夹；beforeId 非空就插在它前面，否则排到最后</summary>
+    private void DropIntoFolder(AppFolder folder, string beforeId)
+    {
+        var many = DragBus.All;
+        ConfigStore.Log($"框内落点：{many.Count} 个（来源 {DragBus.FromFolder ?? "无"}）→ {folder.Name} 前于 {beforeId ?? "末尾"}");
+        if (many.Count == 0) return;
+
+        folder.Members ??= new List<string>();
+        var moved = 0;
+        foreach (var a in many)
+        {
+            if (string.IsNullOrEmpty(a.Identity)) continue;
+            var already = folder.Members.Any(m => string.Equals(m, a.Identity, StringComparison.OrdinalIgnoreCase));
+            if (!already) AppGrouper.SetGroup(_cfg, a, folder.Group);   // 先归到文件夹所在分组，才能进框
+            DropRemoveFromOldFolder(folder.Id, a.Identity);
+            folder.Members.RemoveAll(m => string.Equals(m, a.Identity, StringComparison.OrdinalIgnoreCase));
+
+            var at = beforeId == null
+                ? folder.Members.Count
+                : folder.Members.FindIndex(m => string.Equals(m, beforeId, StringComparison.OrdinalIgnoreCase));
+            if (at < 0) at = folder.Members.Count;
+            folder.Members.Insert(at, a.Identity);
+            moved++;
+        }
+
+        if (moved == 0) return;
+        ConfigStore.Save(_cfg);
+        ConfigStore.Log($"文件夹收纳：{moved} 个 → {folder.Name}（共 {folder.Members.Count} 个）");
+        _selected.Clear();
+        SplitApps();
+        ApplyFilter();
+    }
+
+    /// <summary>从别的文件夹里摘掉（拖进另一个框时不能两边都挂着）</summary>
+    private void DropRemoveFromOldFolder(string keepId, string identity)
+    {
+        foreach (var f in _cfg.Folders ?? new List<AppFolder>())
+        {
+            if (string.Equals(f.Id, keepId, StringComparison.OrdinalIgnoreCase)) continue;
+            f.Members?.RemoveAll(m => string.Equals(m, identity, StringComparison.OrdinalIgnoreCase));
+        }
+    }
+
+    /// <summary>
+    /// 把整块文件夹挪到落点前面（beforeIdentity 为空 = 挪到最后）。
+    /// 必须整组成员一起搬：只搬成员[0]的话，块在面板上的位置由"最靠前的那个成员"决定，
+    /// 于是块看着根本没动、永远到不了末尾（跟当初图标拖不到最后是同一个坑）。
+    /// </summary>
+    private void MoveFolderBefore(string folderId, string beforeIdentity)
+    {
+        var folder = PanelFolders.Find(_cfg, folderId);
+        if (folder?.Members == null || folder.Members.Count == 0) return;
+
+        // 落点就在这块自己身上 → 不用动
+        if (!string.IsNullOrEmpty(beforeIdentity) &&
+            folder.Members.Any(m => SameId(m, beforeIdentity))) return;
+
+        var order = _filtered.Select(x => x.Identity).ToList();
+        foreach (var m in folder.Members)
+            AppOrder.MoveInPanel(_cfg, m, beforeIdentity, order);   // 逐个插到同一锚前，相对顺序不变、成员连号
+
+        ConfigStore.Save(_cfg);
+        ConfigStore.Log($"文件夹换位：{folder.Name} → 前于 {beforeIdentity ?? "末尾"}");
+        SplitApps();
+        ApplyFilter();
+    }
+
+    /// <summary>落点如果是框里的图标，就用那个框的锚（框的头一个成员）来定位</summary>
+    private string BlockAnchorOf(string identity)
+    {
+        var app = _cfg.Apps.FirstOrDefault(a => SameId(a.Identity, identity));
+        return app == null ? identity : AnchorOf(app);
+    }
+
+    /// <summary>整块往下拖（落点在这块后面）</summary>
+    private bool FolderMovingForward(string folderId, string targetIdentity)
+    {
+        var folder = PanelFolders.Find(_cfg, folderId);
+        var self = FolderAnchor(folder);
+        if (self == null) return false;
+
+        var anchors = ViewAnchors();
+        var a = anchors.FindIndex(x => SameId(x, self));
+        var b = anchors.FindIndex(x => SameId(x, BlockAnchorOf(targetIdentity)));
+        return a >= 0 && b >= 0 && a < b;
+    }
+
+    /// <summary>整块挪到落点前/后：往下拖排到落点后面（落点已是最后一个就排到末尾）</summary>
+    private void MoveFolderNear(string folderId, string targetIdentity, bool forward)
+    {
+        var folder = PanelFolders.Find(_cfg, folderId);
+        if (folder?.Members == null || folder.Members.Count == 0) return;
+
+        var anchors = ViewAnchors();
+        var ti = anchors.FindIndex(x => SameId(x, BlockAnchorOf(targetIdentity)));
+        string before;
+        if (!forward) before = BlockAnchorOf(targetIdentity);
+        else before = ti >= 0 && ti + 1 < anchors.Count ? anchors[ti + 1] : null;
+
+        MoveFolderBefore(folderId, before);
+    }
+
+    /// <summary>框里的图标：点一下启动、右键出单图标菜单、按住拖可以换顺序或拖出框</summary>
+    private FrameworkElement MakeFolderMemberTile(AppEntry app, AppFolder folder)
+    {
+        var px = _cfg.Panel.IconPx;
+        var icon = BuildIconVisual(app, px);
+
+        var stack = new StackPanel { HorizontalAlignment = HorizontalAlignment.Center };
+        stack.Children.Add(new Grid { Width = px, Height = px, Children = { icon } });
+        stack.Children.Add(new TextBlock
+        {
+            Text = app.Name,
+            Foreground = new SolidColorBrush(Color.FromArgb(215, 255, 255, 255)),
+            FontSize = 11.5,
+            TextAlignment = TextAlignment.Center,
+            TextTrimming = TextTrimming.CharacterEllipsis,
+            MaxWidth = _tileW - 12,
+            Margin = new Thickness(0, 6, 0, 0)
+        });
+
+        var tile = new Border
+        {
+            Width = _tileW - 8,
+            Height = _tileH - 8,
+            CornerRadius = new CornerRadius(12),
+            Background = Brushes.Transparent,
+            Padding = new Thickness(6, 6, 6, 4),
+            Margin = new Thickness(4),
+            Child = stack,
+            Cursor = Cursors.Hand,
+            ToolTip = app.Name,
+            Tag = "nodrag"
+        };
+
+        tile.MouseEnter += (_, _) => tile.Background = new SolidColorBrush(Color.FromArgb(18, 255, 255, 255));
+        tile.MouseLeave += (_, _) => tile.Background = Brushes.Transparent;
+        tile.MouseLeftButtonUp += (_, e) =>
+        {
+            e.Handled = true;
+            if (Launcher.Launch(app)) ClosePanel();
+        };
+        tile.MouseRightButtonUp += (_, e) =>
+        {
+            e.Handled = true;
+            // 右键框里的图标也走"文件夹的操作"：这里是框的地盘，不是单个应用的地盘
+            ShowMenuAt(e.GetPosition(this), BuildFolderMenu(folder, app));
+        };
+
+        // 拖：框内换顺序；拖到框外 = 移出文件夹
+        var downAt = default(Point);
+        var down = false;
+        tile.MouseLeftButtonDown += (_, e) =>
+        {
+            down = true;
+            downAt = e.GetPosition(this);
+        };
+        tile.MouseLeftButtonUp += (_, _) => down = false;
+        tile.MouseMove += (_, e) =>
+        {
+            if (!down || e.LeftButton != MouseButtonState.Pressed) return;
+            var p = e.GetPosition(this);
+            if (Math.Abs(p.X - downAt.X) < 10 && Math.Abs(p.Y - downAt.Y) < 10) return;
+            down = false;
+            _dragActive = true;
+            DragBus.Begin(app, "panel");
+            DragBus.FromFolder = folder.Id;
+            ConfigStore.Log($"框内拖动：{app.Name}（{folder.Name}）");
+            try
+            {
+                DragDrop.DoDragDrop(tile, DragBus.Build(), DragDropEffects.Move);
+            }
+            finally
+            {
+                _dragActive = false;
+                DragBus.End();
+            }
+        };
+
+        tile.AllowDrop = true;
+        tile.DragOver += (_, e) =>
+        {
+            if (e.Data.GetDataPresent(DataFormats.FileDrop))
+            {
+                e.Effects = HasDraggable(e.Data) ? DragDropEffects.Copy : DragDropEffects.None;
+                e.Handled = true;
+                return;
+            }
+            if (DragBus.All.Count == 0 && DragBus.Folder == null) return;
+            e.Effects = DragDropEffects.Move;
+            tile.Background = new SolidColorBrush(Color.FromArgb(46, 143, 227, 255));
+            e.Handled = true;
+        };
+        tile.DragLeave += (_, _) => tile.Background = Brushes.Transparent;
+        tile.Drop += (_, e) =>
+        {
+            e.Handled = true;
+            tile.Background = Brushes.Transparent;
+
+            if (e.Data.GetDataPresent(DataFormats.FileDrop))
+            {
+                ImportFiles((string[])e.Data.GetData(DataFormats.FileDrop), folder.Group);
+                return;
+            }
+
+            if (DragBus.Folder != null)
+            {
+                // 整块压到"另一个框的成员"上 = 按那个框整体定位；压回自己身上就不动
+                if (!string.Equals(DragBus.Folder, folder.Id, StringComparison.OrdinalIgnoreCase))
+                {
+                    var anchorId = folder.Members?.FirstOrDefault() ?? app.Identity;
+                    MoveFolderNear(DragBus.Folder, anchorId, FolderMovingForward(DragBus.Folder, anchorId));
+                }
+                return;
+            }
+
+            var draggedApp = DragBus.App;
+            if (draggedApp == null || draggedApp == app) return;
+
+            // 本来就在这个框里 → 只是框内换顺序（改成员顺序，不动面板全局顺序）
+            if (InFolder(draggedApp, folder))
+            {
+                ReorderInFolder(folder, draggedApp, app);
+                return;
+            }
+
+            // 框外的图标（同组、别的分组、桌面、Dock）压到框里 → 收进这个框，插到被压住的那个前面
+            DropIntoFolder(folder, app.Identity);
+        };
+
+        return tile;
+    }
+
+    /// <summary>收起来的样子：一个小方块里塞 2×2 个小图标，点一下重新展开</summary>
+    private FrameworkElement MakeFolderTile(AppFolder folder)
+    {
+        var px = _cfg.Panel.IconPx;
+        var members = (folder.Members ?? new List<string>())
+            .Select(id => _cfg.Apps.FirstOrDefault(a => string.Equals(a.Identity, id, StringComparison.OrdinalIgnoreCase)))
+            .Where(a => a != null)
+            .Take(4)
+            .ToList();
+
+        var mini = Math.Max(16, (px - 14) / 2);
+        var grid = new Grid { Width = px, Height = px };
+        for (var i = 0; i < 2; i++)
+        {
+            grid.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
+            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        }
+
+        for (var i = 0; i < 4; i++)
+        {
+            var cell = new Border
+            {
+                Margin = new Thickness(2),
+                Background = Brushes.Transparent,
+                Child = i < members.Count ? MiniIcon(members[i], mini) : null
+            };
+            Grid.SetRow(cell, i / 2);
+            Grid.SetColumn(cell, i % 2);
+            grid.Children.Add(cell);
+        }
+
+        // 方块本体：半透明白底 + 细描边，跟系统"文件夹"那种观感一致
+        var plate = new Border
+        {
+            Width = px,
+            Height = px,
+            CornerRadius = new CornerRadius(px * 0.24),
+            Background = new SolidColorBrush(Color.FromArgb(40, 255, 255, 255)),
+            BorderBrush = new SolidColorBrush(Color.FromArgb(72, 255, 255, 255)),
+            BorderThickness = new Thickness(1),
+            Child = grid
+        };
+
+        var stack = new StackPanel { HorizontalAlignment = HorizontalAlignment.Center };
+        stack.Children.Add(plate);
+        stack.Children.Add(new TextBlock
+        {
+            Text = folder.Name,
+            Foreground = new SolidColorBrush(Color.FromArgb(225, 255, 255, 255)),
+            FontSize = 11.5,
+            TextAlignment = TextAlignment.Center,
+            TextTrimming = TextTrimming.CharacterEllipsis,
+            MaxWidth = _tileW - 10,
+            Margin = new Thickness(0, 7, 0, 0)
+        });
+
+        var tile = new Border
+        {
+            Width = _tileW - 8,
+            Height = _tileH - 8,
+            CornerRadius = new CornerRadius(12),
+            Background = Brushes.Transparent,
+            BorderBrush = Brushes.Transparent,
+            BorderThickness = new Thickness(1),
+            Padding = new Thickness(6, 8, 6, 6),
+            Margin = new Thickness(4),
+            Child = stack,
+            ToolTip = $"{folder.Name}（{folder.Members.Count} 个应用）",
+            Cursor = Cursors.Hand,
+            VerticalAlignment = VerticalAlignment.Top,
+            Tag = "nodrag"
+        };
+
+        tile.MouseEnter += (_, _) => tile.Background = new SolidColorBrush(Color.FromArgb(22, 255, 255, 255));
+        tile.MouseLeave += (_, _) => { if (DragBus.App == null) tile.Background = Brushes.Transparent; };
+        tile.MouseLeftButtonUp += (_, e) =>
+        {
+            e.Handled = true;
+            folder.Expanded = true;      // 点一下重新展开成一整块
+            ConfigStore.Save(_cfg);
+            ApplyFilter();
+        };
+
+        var menu = BuildFolderMenu(folder);
+        tile.ContextMenu = menu;
+        tile.MouseRightButtonUp += (_, e) =>
+        {
+            e.Handled = true;
+            ShowMenuAt(e.GetPosition(this), BuildFolderMenu(folder));
+        };
+
+        // 把图标拖到文件夹方块上 = 收进这个文件夹
+        tile.AllowDrop = true;
+        tile.DragEnter += (_, e) =>
+        {
+            if (e.Data.GetDataPresent(DataFormats.FileDrop))
+            {
+                e.Effects = HasDraggable(e.Data) ? DragDropEffects.Copy : DragDropEffects.None;
+                if (e.Effects == DragDropEffects.Copy) tile.Background = new SolidColorBrush(Color.FromArgb(46, 143, 227, 255));
+                e.Handled = true;
+                return;
+            }
+            if (DragBus.All.Count == 0 && DragBus.Folder == null) return;
+            e.Effects = DragDropEffects.Move;
+            tile.Background = new SolidColorBrush(Color.FromArgb(46, 143, 227, 255));
+            e.Handled = true;
+        };
+        tile.DragOver += (_, e) =>
+        {
+            if (e.Data.GetDataPresent(DataFormats.FileDrop))
+            {
+                e.Effects = HasDraggable(e.Data) ? DragDropEffects.Copy : DragDropEffects.None;
+                e.Handled = true;
+                return;
+            }
+            if (DragBus.All.Count == 0 && DragBus.Folder == null) return;
+            e.Effects = DragDropEffects.Move;
+            e.Handled = true;
+        };
+        tile.DragLeave += (_, _) => tile.Background = Brushes.Transparent;
+        tile.Drop += (_, e) =>
+        {
+            e.Handled = true;
+            tile.Background = Brushes.Transparent;
+
+            if (e.Data.GetDataPresent(DataFormats.FileDrop))
+            {
+                ImportFiles((string[])e.Data.GetData(DataFormats.FileDrop), folder.Group);
+                return;
+            }
+
+            // 整块文件夹拖到小方块上 → 整块挪到它前面
+            if (DragBus.Folder != null)
+            {
+                if (!string.Equals(DragBus.Folder, folder.Id, StringComparison.OrdinalIgnoreCase))
+                    MoveFolderBefore(DragBus.Folder, folder.Members?.FirstOrDefault());
+                return;
+            }
+
+            if (DragBus.FromFolder != null &&
+                string.Equals(DragBus.FromFolder, folder.Id, StringComparison.OrdinalIgnoreCase))
+                return;   // 拖的就是自己框里的图标，拖回来不算
+
+            DropIntoFolder(folder, null);
+        };
+
+        return tile;
+    }
+
+    private FrameworkElement MiniIcon(AppEntry app, double size)
+    {
+        var image = new Image { Width = size, Height = size, Stretch = Stretch.Uniform };
+        RenderOptions.SetBitmapScalingMode(image, BitmapScalingMode.HighQuality);
+        var bmp = IconService.Get(IconKey(app), 64);
+        if (bmp != null)
+        {
+            image.Source = bmp;
+            return image;
+        }
+        return new Border
+        {
+            Width = size,
+            Height = size,
+            CornerRadius = new CornerRadius(size * 0.22),
+            Background = new SolidColorBrush(LetterColor(app.Name)),
+            Child = new TextBlock
+            {
+                Text = FirstLetter(app.Name),
+                FontSize = size * 0.46,
+                FontWeight = FontWeights.SemiBold,
+                Foreground = new SolidColorBrush(Color.FromArgb(235, 255, 255, 255)),
+                HorizontalAlignment = HorizontalAlignment.Center,
+                VerticalAlignment = VerticalAlignment.Center
+            }
+        };
+    }
+
+    /// <summary>图标本体：取不到图片时退回"首字色块"</summary>
+    private FrameworkElement BuildIconVisual(AppEntry app, double px)
+    {
+        var bmp = IconService.Get(IconKey(app), Math.Max(64, (int)(px * 2)));
+        if (bmp != null)
+        {
+            var image = new Image
+            {
+                Width = px,
+                Height = px,
+                Stretch = Stretch.Uniform,
+                SnapsToDevicePixels = true,
+                Source = bmp
+            };
+            RenderOptions.SetBitmapScalingMode(image, BitmapScalingMode.HighQuality);
+            return image;
+        }
+        return new Border
+        {
+            Width = px - 2,
+            Height = px - 2,
+            CornerRadius = new CornerRadius(px * 0.22),
+            Background = new SolidColorBrush(LetterColor(app.Name)),
+            Child = new TextBlock
+            {
+                Text = FirstLetter(app.Name),
+                FontSize = px * 0.46,
+                FontWeight = FontWeights.SemiBold,
+                Foreground = new SolidColorBrush(Color.FromArgb(235, 255, 255, 255)),
+                HorizontalAlignment = HorizontalAlignment.Center,
+                VerticalAlignment = VerticalAlignment.Center
+            }
+        };
+    }
+
+    private ContextMenu BuildFolderMenu(AppFolder folder, AppEntry rightClicked = null)
+    {
+        var menu = new ContextMenu();
+
+        var c = Math.Max(1, Math.Min(6, folder.Cols <= 0 ? 3 : folder.Cols));
+        var r = FolderRowsOf(folder);
+        // 手输大小：不再给一串预设让人挑，直接弹窗填"几×几"
+        var miSize = new MenuItem { Header = $"文件夹大小…（现在是 {c} × {r}）" };
+        miSize.Click += (_, _) => AskFolderSize(folder);
+        menu.Items.Add(miSize);
+
+        if (rightClicked != null)
+        {
+            var miOpen = new MenuItem { Header = $"启动「{rightClicked.Name}」" };
+            miOpen.Click += (_, _) => { if (Launcher.Launch(rightClicked)) ClosePanel(); };
+            menu.Items.Add(miOpen);
+        }
+        menu.Items.Add(Sep());
+
+        var miDissolve = new MenuItem { Header = $"解散这个文件夹（{folder.Members?.Count ?? 0} 个）" };
+        miDissolve.Click += (_, _) => DissolveFolder(folder);
+
+        menu.Items.Add(miDissolve);
+        GuardMenu(menu);
+        return menu;
+    }
+
+    /// <summary>弹窗手输框大小：× 固定在中间，只填左右两个数字（右=行，0 表示按成员数自动）</summary>
+    private void AskFolderSize(AppFolder folder)
+    {
+        var c = Math.Max(1, Math.Min(6, folder.Cols <= 0 ? 3 : folder.Cols));
+        var r = FolderRowsOf(folder);
+
+        _dialogOpen = true;
+        var size = SizePrompt.Ask(this, c, r);
+        _dialogOpen = false;
+        if (size == null) return;
+
+        SetFolderSize(folder, size.Value.Cols, size.Value.Rows);
+    }
+
+    /// <summary>框当前实际占几行：手工设过就按它（但至少装得下成员），没设就按成员数算</summary>
+    private int FolderRowsOf(AppFolder folder)
+    {
+        var cols = Math.Max(1, Math.Min(6, folder.Cols <= 0 ? 3 : folder.Cols));
+        var n = 0;
+        foreach (var id in folder.Members ?? new List<string>())
+            if (_cfg.Apps.Any(a => string.Equals(a.Identity, id, StringComparison.OrdinalIgnoreCase))) n++;
+        var need = n == 0 ? 1 : (n + cols - 1) / cols;
+        var want = folder.Rows > 0 ? Math.Min(6, folder.Rows) : 0;
+        return Math.Max(need, want);
+    }
+
+    /// <summary>改框的列/行（rows=0 表示回到自动）</summary>
+    private void SetFolderSize(AppFolder folder, int cols, int rows)
+    {
+        folder.Cols = Math.Max(1, Math.Min(6, cols));
+        folder.Rows = rows <= 0 ? 0 : Math.Max(1, Math.Min(6, rows));
+        ConfigStore.Save(_cfg);
+        ConfigStore.Log($"文件夹大小：{folder.Name} → {folder.Cols} × {(folder.Rows == 0 ? "自动" : folder.Rows.ToString())}");
+        ApplyFilter();
+    }
+
+    private void RenameFolder(AppFolder folder)
+    {
+        _dialogOpen = true;
+        var input = TextPrompt.Ask(this, "重命名文件夹", "给这个文件夹起个名字：", folder.Name);
+        _dialogOpen = false;
+        if (input == null) return;
+        var name = input.Trim();
+        if (name.Length == 0 || string.Equals(name, folder.Name, StringComparison.Ordinal)) return;
+        PanelFolders.Rename(_cfg, folder, name);
+        ConfigStore.Save(_cfg);
+        ConfigStore.Log($"文件夹重命名：{folder.Name}");
+        ApplyFilter();
+    }
+
+    private void DissolveFolder(AppFolder folder)
+    {
+        _dialogOpen = true;
+        var answer = GlassDialog.Confirm(this,
+            $"解散「{folder.Name}」？",
+            $"里面的 {folder.Members.Count} 个图标会原样留在「{folder.Group}」分组里，只是不再打包成一个方块。",
+            "解散", "取消");
+        _dialogOpen = false;
+        if (!answer) return;
+
+        PanelFolders.Dissolve(_cfg, folder);
+        ConfigStore.Save(_cfg);
+        ConfigStore.Log($"解散文件夹：{folder.Name}");
+        BuildChips();
+        ApplyFilter();
+    }
+
+    /// <summary>选中一批图标后在这个分组下建文件夹（不弹名字，默认「文件夹」）</summary>
+    private void CreateFolderFromSelection(List<AppEntry> targets, string group)
+    {
+        if (targets == null || targets.Count < 2) return;
+
+        var cols = _selCols > 0 ? _selCols : 3;
+
+        // 同一批图标又框了一次（上次形状不对想重来）：把已有那个框的列数改掉，
+        // 不要再建一个重复的框出来
+        var ids = targets.Select(t => t.Identity).ToList();
+        AppFolder same = null;
+        foreach (var f in _cfg.Folders ?? new List<AppFolder>())
+        {
+            if (f.Members == null || f.Members.Count != ids.Count) continue;
+            var equal = true;
+            foreach (var m in f.Members)
+            {
+                if (!ids.Any(i => SameId(i, m))) { equal = false; break; }
+            }
+            if (equal) { same = f; break; }
+        }
+        if (same != null)
+        {
+            same.Cols = Math.Max(1, Math.Min(6, cols));
+            ConfigStore.Save(_cfg);
+            ConfigStore.Log($"文件夹形状：{same.Name} → {same.Cols} 列（{same.Members.Count} 个）");
+            _selected.Clear();
+            SplitApps();
+            ApplyFilter();
+            return;
+        }
+
+        var folder = PanelFolders.Create(_cfg, targets, group, "文件夹", cols);
+
+        // 兜底：成员不足两个的框不要留在配置里（否则面板上会多出一块空的小方框）
+        if (folder.Members == null || folder.Members.Count < 2)
+        {
+            _cfg.Folders?.Remove(folder);
+            ConfigStore.Log($"没建文件夹：有效成员只有 {folder.Members?.Count ?? 0} 个（至少要 2 个）");
+            _selected.Clear();
+            BuildChips();
+            ApplyFilter();
+            return;
+        }
+
+        ConfigStore.Save(_cfg);
+        ConfigStore.Log($"新建文件夹：{folder.Name}（{folder.Members.Count} 个，{folder.Cols} 列）→ {folder.Group}");
+        _selected.Clear();
+        SplitApps();
+        ApplyFilter();
+    }
+
+    /// <summary>右键落在文件夹框（含框内空白格）上：别抢，交给框自己的菜单</summary>
+    private bool IsInsideFolderBlock(DependencyObject src)
+    {
+        if (_folderBlocks.Count == 0) return false;
+        var node = src;
+        var guard = 0;
+        while (node != null && guard++ < 40)
+        {
+            if (node is FrameworkElement fe && _folderBlocks.Contains(fe)) return true;
+            node = VisualTreeHelper.GetParent(node);
+        }
+        return false;
+    }
+
+    /// <summary>右键落在哪个分组胶囊上：返回它自己的菜单（没菜单的胶囊返回 null）</summary>
+    private ContextMenu ChipMenuAt(DependencyObject src)
+    {
+        if (_chipMenus.Count == 0) return null;
+        var node = src;
+        var guard = 0;
+        while (node != null && guard++ < 40)
+        {
+            if (node is FrameworkElement fe && _chipMenus.TryGetValue(fe, out var menu)) return menu;
+            try { node = VisualTreeHelper.GetParent(node); }
+            catch { return null; }
+        }
+        return null;
+    }
+
+    /// <summary>窗口级兜底：右键落在哪块磁贴上，就弹那块的菜单（多选时弹批量菜单）</summary>
+    private void OnWindowRightDown(object sender, MouseButtonEventArgs e)
+    {
+        if (_menuOpen) return;
+        if (IsInsideFolderBlock(e.OriginalSource as DependencyObject)) return;
+
+        // 点在分组胶囊上 = 弹这个分组自己的菜单（左移/右移/重命名/删除），
+        // 不能因为"不是磁贴"就当成空白，那样同一个胶囊右键会时而分组菜单、时而面板菜单。
+        var chipMenu = ChipMenuAt(e.OriginalSource as DependencyObject);
+        if (chipMenu != null)
+        {
+            e.Handled = true;
+            ShowMenuAt(e.GetPosition(this), chipMenu);
+            return;
+        }
+
+        var p = e.GetPosition(this);
+        AppEntry hit = null;
+        FrameworkElement hitTile = null;
+        foreach (var kv in _tileFor)
+        {
+            var tile = kv.Value;
+            if (!tile.IsVisible) continue;
+            try
+            {
+                var origin = tile.TransformToAncestor(this).Transform(new Point(0, 0));
+                if (new Rect(origin, new Size(tile.ActualWidth, tile.ActualHeight)).Contains(p))
+                {
+                    hit = kv.Key;
+                    hitTile = tile;
+                    break;
+                }
+            }
+            catch { }
+        }
+        if (hit == null || hitTile == null)
+        {
+            // 空白处右键：一律弹面板菜单；没框选时「新建文件夹」置灰，
+            // 避免从这条路径建出一个没内容的空框
+            e.Handled = true;
+            ShowMenuAt(p, BuildBlankMenu());
+            return;
+        }
+
+        e.Handled = true;
+        if (_selected.Count > 1 && _selected.Contains(hit))
+            ShowMenuAt(p, BuildSelectionMenu());
+        else
+            ShowMenuAt(p, BuildAppMenu(hit));
+    }
+
+    /// <summary>单个应用的右键菜单：固定/取消固定、移入分组、打开位置、删除图标</summary>
+    private ContextMenu BuildAppMenu(AppEntry app)
+    {
+        var menu = new ContextMenu();
+
+        var miPin = new MenuItem { Header = app.Pinned ? "从 Dock 移除" : "固定到 Dock" };
+        miPin.Click += (_, _) =>
+        {
+            app.Pinned = !app.Pinned;
+            ConfigStore.Save(_cfg);
+            _onRefresh?.Invoke();
+            Reload();
+        };
+
+        var miLoc = new MenuItem { Header = "打开文件所在位置" };
+        miLoc.Click += (_, _) => Launcher.OpenFileLocation(app);
+
+        var miGroup = new MenuItem { Header = "移入分组…" };
+        miGroup.Items.Add(BuildGroupSubmenu(new List<AppEntry> { app }));
+
+        var miDelete = new MenuItem { Header = "删除图标" };
+        miDelete.Click += (_, _) => DeleteApps(new List<AppEntry> { app });
+
+        menu.Items.Add(miPin);
+        menu.Items.Add(miGroup);
+        menu.Items.Add(Sep());
+        menu.Items.Add(miLoc);
+        menu.Items.Add(miDelete);
+
+        // 已经在文件夹里：给一条"拿出来"的出口
+        var folder = PanelFolders.FolderOf(_cfg, app);
+        if (folder != null)
+        {
+            var miOut = new MenuItem { Header = $"移出「{folder.Name}」" };
+            miOut.Click += (_, _) =>
+            {
+                folder.Members?.RemoveAll(m => string.Equals(m, app.Identity, StringComparison.OrdinalIgnoreCase));
+                ConfigStore.Save(_cfg);
+                ConfigStore.Log($"移出文件夹：{app.Name} ← {folder.Name}");
+                SplitApps();
+                ApplyFilter();
+            };
+            menu.Items.Add(Sep());
+            menu.Items.Add(miOut);
+        }
+        return menu;
+    }
+
+    /// <summary>菜单弹在鼠标右键按下的那个点上（窗口内 DIP 坐标），不再钉在磁贴右下角</summary>
+    private void ShowMenuAt(Point at, ContextMenu menu)
+    {
+        _menuOpen = true;
+        menu.PlacementTarget = this;
+        menu.Placement = System.Windows.Controls.Primitives.PlacementMode.RelativePoint;
+        menu.PlacementRectangle = new Rect(at.X, at.Y, 0, 0);
+        menu.HorizontalOffset = 2;
+        menu.VerticalOffset = 2;
+        menu.IsOpen = true;
+        ConfigStore.Log($"弹出菜单：{menu.Items.Count} 项 @{at.X:0},{at.Y:0}");
+    }
+
+    /// <summary>空白处右键菜单：新建文件夹（空框）/ 取消选择 / 刷新 / 设置</summary>
+    private ContextMenu BuildBlankMenu()
+    {
+        var menu = new ContextMenu();
+        var targets = _selected.ToList();
+        var viewGroup = TargetGroupForCurrentView();      // 「全部」「系统工具」为空，自定义分组才有值
+
+        // 站在某个分组的视图里右键空白处 = 管这个分组：跟右键那个分组胶囊一模一样
+        // （「未分组」不算真分组，跟胶囊一样不给这些）
+        if (!string.IsNullOrWhiteSpace(viewGroup) &&
+            !string.Equals(viewGroup, AppGrouper.Ungrouped, StringComparison.OrdinalIgnoreCase))
+        {
+            var miLeft = new MenuItem { Header = "左移一位" };
+            miLeft.Click += (_, _) => NudgeGroup(viewGroup, -1);
+            var miRight = new MenuItem { Header = "右移一位" };
+            miRight.Click += (_, _) => NudgeGroup(viewGroup, +1);
+            var miRename = new MenuItem { Header = "重命名分组" };
+            miRename.Click += (_, _) => RenameGroup(viewGroup);
+            var miDelete = new MenuItem { Header = "删除分组" };
+            miDelete.Click += (_, _) => DeleteGroup(viewGroup);
+
+            menu.Items.Add(miLeft);
+            menu.Items.Add(miRight);
+            menu.Items.Add(miRename);
+            menu.Items.Add(Sep());
+            menu.Items.Add(miDelete);
+            menu.Items.Add(Sep());
+        }
+
+        var miFolder = new MenuItem
+        {
+            Header = targets.Count >= 2 ? $"用框选的 {targets.Count} 个图标建文件夹" : "新建文件夹"
+        };
+        miFolder.Click += (_, _) =>
+        {
+            if (targets.Count >= 2)
+            {
+                string group = null;
+                var viewGroup2 = TargetGroupForCurrentView();
+                if (!string.IsNullOrWhiteSpace(viewGroup2)) group = viewGroup2;
+                else if (_groupOf.TryGetValue(targets[0], out var g)) group = g;
+                CreateFolderFromSelection(targets, group);
+            }
+            else
+            {
+                CreateEmptyFolder();
+            }
+        };
+
+        var miClear = new MenuItem { Header = "取消选择", IsEnabled = targets.Count > 0 };
+        miClear.Click += (_, _) => ClearSelection();
+
+        var miRefresh = new MenuItem { Header = "重新识别桌面应用" };
+        miRefresh.Click += (_, _) => { _onRefresh?.Invoke(); ClosePanel(); };
+
+        var miSettings = new MenuItem { Header = "设置" };
+        miSettings.Click += (_, _) => { _onSettings?.Invoke(); };
+
+        menu.Items.Add(miFolder);
+        menu.Items.Add(miClear);
+        menu.Items.Add(Sep());
+        menu.Items.Add(miRefresh);
+        menu.Items.Add(miSettings);
+
+        GuardMenu(menu);
+        return menu;
+    }
+
+    /// <summary>空白处右键「新建文件夹」：建一个 1×1 的空框，等着往里拖图标（不会被"成员不足两个"自动解散）</summary>
+    private void CreateEmptyFolder()
+    {
+        var group = TargetGroupForCurrentView();
+        var jumped = false;
+        if (string.IsNullOrWhiteSpace(group))
+        {
+            // 「全部」「系统工具」里没有分组归属：落到「未分组」，并切过去，不然新框在「全部」里看不到
+            group = AppGrouper.Ungrouped;
+            jumped = true;
+        }
+        else
+        {
+            AppGrouper.EnsureGroup(_cfg, group);
+        }
+
+        var folder = PanelFolders.Create(_cfg, new List<AppEntry>(), group, "文件夹", 1, true);
+        ConfigStore.Save(_cfg);
+        ConfigStore.Log($"新建空文件夹：{folder.Name}（0 个，1 列）→ {folder.Group}");
+
+        _selected.Clear();
+        if (jumped)
+        {
+            _category = "g:" + group;
+            BuildChips();
+        }
+        SplitApps();
+        ApplyFilter();
+    }
+
+    /// <summary>批量操作菜单：建文件夹 / 移入分组 / 删除图标（作用于当前框选集合）</summary>
+    private ContextMenu BuildSelectionMenu()
+    {
+        var targets = _selected.ToList();
+        var menu = new ContextMenu();
+
+        // 文件夹是"分组里的一块"，所以先定归属：正在某个分组视图里就用它，
+        // 在「全部」里框选则按第一个选中图标当前所在的分组算
+        var group = TargetGroupForCurrentView()
+                    ?? (targets.Count > 0 && _groupOf.TryGetValue(targets[0], out var g) ? g : null);
+        var hasGroup = !string.IsNullOrWhiteSpace(group);
+
+        var miFolder = new MenuItem
+        {
+            Header = targets.Count >= 2
+                ? $"在「{group}」下创建文件夹（{targets.Count} 个）"
+                : "创建文件夹（至少选 2 个）",
+            IsEnabled = targets.Count >= 2
+        };
+        miFolder.Click += (_, _) => CreateFolderFromSelection(targets, hasGroup ? group : null);
+
+        var miGroup = new MenuItem { Header = $"移入分组（{targets.Count} 个）…" };
+        miGroup.Items.Add(BuildGroupSubmenu(targets));
+
+        var miDelete = new MenuItem { Header = $"删除图标（{targets.Count} 个）" };
+        miDelete.Click += (_, _) => DeleteApps(targets);
+
+        var miClear = new MenuItem { Header = "取消选择" };
+        miClear.Click += (_, _) => ClearSelection();
+
+        menu.Items.Add(miFolder);
+        menu.Items.Add(Sep());
+        menu.Items.Add(miGroup);
+        menu.Items.Add(Sep());
+        menu.Items.Add(miDelete);
+        menu.Items.Add(miClear);
+
+        menu.Closed += (_, _) => _menuOpen = false;
+        return menu;
+    }
+
+    /// <summary>「移入分组」子菜单：现有分组 + 新建分组 + 恢复自动判定</summary>
+    private MenuItem BuildGroupSubmenu(List<AppEntry> targets)
+    {
+        var root = new MenuItem { Header = "选择目标分组" };
+        var groups = (_cfg.Groups ?? new List<string>())
+            .Where(g => !string.IsNullOrWhiteSpace(g))
+            .Where(g => !string.Equals(g, AppScanner.GroupSystem, StringComparison.OrdinalIgnoreCase))
+            .Where(g => !string.Equals(g, AppGrouper.Ungrouped, StringComparison.OrdinalIgnoreCase))
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToList();
+
+        foreach (var g in groups)
+        {
+            var name = g;
+            var mi = new MenuItem { Header = name };
+            mi.Click += (_, _) => AssignGroup(targets, name);
+            root.Items.Add(mi);
+        }
+
+        if (root.Items.Count > 0) root.Items.Add(Sep());
+
+        var miNew = new MenuItem { Header = "新建分组…" };
+        miNew.Click += (_, _) =>
+        {
+            _dialogOpen = true;
+            var name = TextPrompt.Ask(this, "新建分组", "给分组起个名字，选中的图标会一起移进去");
+            _dialogOpen = false;
+            if (string.IsNullOrWhiteSpace(name)) return;
+            AppGrouper.EnsureGroup(_cfg, name);
+            AssignGroup(targets, name.Trim());
+        };
+        root.Items.Add(miNew);
+
+        var miAuto = new MenuItem { Header = "恢复自动判定" };
+        miAuto.Click += (_, _) => AssignGroup(targets, null);
+        root.Items.Add(miAuto);
+
+        return root;
+    }
+
+    private void AssignGroup(List<AppEntry> targets, string group)
+    {
+        foreach (var a in targets) AppGrouper.SetGroup(_cfg, a, group);
+        ConfigStore.Save(_cfg);
+        ConfigStore.Log($"分组：{targets.Count} 个应用 → {(group ?? "自动判定")}");
+        SplitApps();
+        ApplyFilter();
+        ApplySelectionVisuals();
+    }
+
+    private void DeleteApps(List<AppEntry> targets)
+    {
+        if (targets.Count == 0) return;
+        _dialogOpen = true;
+        var answer = GlassDialog.Confirm(this,
+            targets.Count == 1 ? "删除这个图标？" : $"删除这 {targets.Count} 个图标？",
+            "只删除面板里的这条记录，不会卸载程序；之后点右上角「⋯」里的「重新识别桌面应用」就能扫回来。",
+            "删除", "取消");
+        _dialogOpen = false;
+        if (!answer) return;
+
+        foreach (var a in targets)
+        {
+            _cfg.Apps.Remove(a);
+            _cfg.DockOrder?.RemoveAll(x => string.Equals(x, a.Identity, StringComparison.OrdinalIgnoreCase));
+            _cfg.PanelOrder?.RemoveAll(x => string.Equals(x, a.Identity, StringComparison.OrdinalIgnoreCase));
+            if (_cfg.GroupOverrides != null && !string.IsNullOrEmpty(a.Identity))
+                _cfg.GroupOverrides.Remove(a.Identity);
+        }
+
+        ConfigStore.Save(_cfg);
+        ConfigStore.Log($"删除图标：{targets.Count} 个");
+        _selected.Clear();
+        _onDockChanged();
+        Reload();
+    }
+
+    private static string IconKey(AppEntry app)
+    {
+        if (!string.IsNullOrEmpty(app.Aumid)) return "shell:AppsFolder\\" + app.Aumid;
+        return app.Path;
+    }
+
+    private static string FirstLetter(string name)
+    {
+        if (string.IsNullOrWhiteSpace(name)) return "?";
+        var t = name.Trim();
+        return char.IsLowSurrogate(t[0]) ? t[..2] : t[..1].ToUpperInvariant();
+    }
+
+    private static Color LetterColor(string name)
+    {
+        var palette = new[]
+        {
+            Color.FromArgb(255, 59, 130, 246), Color.FromArgb(255, 16, 185, 129),
+            Color.FromArgb(255, 245, 158, 11), Color.FromArgb(255, 168, 85, 247),
+            Color.FromArgb(255, 236, 72, 153), Color.FromArgb(255, 20, 184, 166),
+            Color.FromArgb(255, 99, 102, 241), Color.FromArgb(255, 239, 68, 68)
+        };
+        var h = 0;
+        foreach (var c in name ?? "") h = (h * 131 + c) & 0x7fffffff;
+        return palette[h % palette.Length];
+    }
+
+    // ---------------- 玻璃底 ----------------
+
+    private void RefreshGlass()
+    {
+        var oldBorder = Glass.BorderBrush;
+        // 先把底图摘掉再藏窗口，否则截到的是自己；Opacit=0 避免这 1~2 帧 DWM 给黑底
+        GlassImage.Background = null;
+        Glass.BorderBrush = null;
+        var prevOpacity = Opacity;
+        Opacity = 0;
+        Host.Visibility = Visibility.Collapsed;
+
+        Dispatcher.BeginInvoke(new Action(() =>
+        {
+            try
+            {
+                var hwnd = new WindowInteropHelper(this).Handle;
+                var r = default(Native.RECT);
+                if (hwnd != IntPtr.Zero && Native.GetWindowRect(hwnd, out r))
+                {
+                    // 截整个虚拟桌面（含副屏）当"钉住的底"，之后面板移动只换 Viewbox
+                    var bd = BackdropService.Capture();
+                    GlassImage.Background = bd != null
+                        ? bd.BrushFor(r.Left, r.Top, r.Right - r.Left, r.Bottom - r.Top)
+                        : new SolidColorBrush(Color.FromArgb(232, 14, 18, 23));
+                }
+                else
+                {
+                    GlassImage.Background = new SolidColorBrush(Color.FromArgb(232, 14, 18, 23));
+                }
+            }
+            catch (Exception ex)
+            {
+                ConfigStore.Log("面板快照失败：" + ex.Message);
+            }
+            finally
+            {
+                if (Glass.BorderBrush == null)
+                    Glass.BorderBrush = oldBorder ?? new SolidColorBrush(Color.FromArgb(80, 255, 255, 255));
+                Host.Visibility = Visibility.Visible;
+                Opacity = prevOpacity > 0 ? prevOpacity : 1;
+            }
+        }), System.Windows.Threading.DispatcherPriority.Background);
+    }
+
+    /// <summary>窗口矩形变了就重定向底图的 Viewbox（拖动时每帧调，背景钉在桌面上不跟窗口走）</summary>
+    private void RetargetGlass()
+    {
+        var bd = BackdropService.Current;
+        if (bd == null) return;
+        var hwnd = new WindowInteropHelper(this).Handle;
+        var r = default(Native.RECT);
+        if (hwnd == IntPtr.Zero || !Native.GetWindowRect(hwnd, out r)) return;
+        ScreenBackdrop.Retarget(GlassImage.Background, r.Left, r.Top, r.Right - r.Left, r.Bottom - r.Top, bd);
+    }
+
+    /// <summary>设置窗拖动透明度滑杆时即时换遮罩（不重截背景，避免每拖一格都截屏）</summary>
+    public void ApplyTintFromConfig() => ApplyTint();
+
+    private void ApplyTint()    {
+        var p = Math.Clamp(_cfg.Panel.OpacityPercent, 10, 90);
+        // 百分比越大越透：10% → 很实的暗玻璃；90% → 几乎只剩模糊
+        var alpha = (byte)Math.Clamp(28 + 96 * (1 - p / 100.0), 22, 140);
+        Shade.Background = new SolidColorBrush(Color.FromArgb(alpha, 8, 11, 15));
+        Glass.BorderBrush = new SolidColorBrush(Color.FromArgb(80, 255, 255, 255));
+    }
+
+    /// <summary>给外部（脚本/测试）切换分类用</summary>
+    public void SelectCategory(string category)
+    {
+        _category = string.Equals(category, CatSystem, StringComparison.OrdinalIgnoreCase) ? CatSystem : CatAll;
+        BuildChips();
+        ApplyFilter();
+    }
+
+    private void GuardMenu(ContextMenu m)
+    {
+        m.Opened += (_, _) => _menuOpen = true;
+        m.Closed += (_, _) => _menuOpen = false;
+    }
+
+    /// <summary>菜单分隔线：显式套主题样式，别再落回系统灰白默认线</summary>
+    private static Separator Sep() => new Separator
+    {
+        Style = (Style)Application.Current.Resources["MenuSeparator"]
+    };
+
+    private void ClosePanel(string why = "未知")
+    {
+        if (_closing) return;
+        _closing = true;
+        ConfigStore.Log("面板关闭：" + why);
+        Close();
+    }
+
+    // ---------------- 事件 ----------------
+
+    private void OnPreviewKeyDown(object sender, KeyEventArgs e)
+    {
+        if (e.Key == Key.Escape) { ClosePanel(); e.Handled = true; return; }
+
+        // 只有不是输入框在收键盘时，才把翻页键让给列表
+        if (e.OriginalSource is TextBox) return;
+        if (e.Key == Key.PageDown)
+        {
+            Scroller.ScrollToVerticalOffset(Scroller.VerticalOffset + Math.Max(120, Scroller.ViewportHeight * 0.9));
+            e.Handled = true;
+        }
+        else if (e.Key == Key.PageUp)
+        {
+            Scroller.ScrollToVerticalOffset(Math.Max(0, Scroller.VerticalOffset - Math.Max(120, Scroller.ViewportHeight * 0.9)));
+            e.Handled = true;
+        }
+    }
+
+    private void OnSearchChanged(object sender, TextChangedEventArgs e)
+    {
+        if (!_ready) return;
+        ApplyFilter();
+    }
+
+    private void OnChipClick(object sender, RoutedEventArgs e)
+    {
+        if (sender is not FrameworkElement fe || fe.Tag is not string key) return;
+        if (string.Equals(_category, key, StringComparison.OrdinalIgnoreCase)) return;
+
+        _category = key;
+        BuildChips();
+        ApplyFilter();
+    }
+
+
+    private void OnIconSizeChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
+    {
+        if (IconSizeText == null) return;
+        if (!_init) _cfg.Panel.IconPx = (int)e.NewValue;
+        IconSizeText.Text = $"{_cfg.Panel.IconPx} px";
+        if (!_ready || _init) return;
+        ConfigStore.Save(_cfg);
+        ComputePageSize();
+        RenderPage();
+    }
+
+    private void OnOpacityChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
+    {
+        if (OpacityText == null || Shade == null) return;
+        if (!_init) _cfg.Panel.OpacityPercent = (int)e.NewValue;
+        OpacityText.Text = $"{_cfg.Panel.OpacityPercent}%";
+        ApplyTint();
+        if (!_ready || _init) return;
+        ConfigStore.Save(_cfg);
+    }
+
+    private void OnMoreClick(object sender, RoutedEventArgs e)
+    {
+        var menu = new ContextMenu();
+        var miRefresh = new MenuItem { Header = "重新识别桌面应用" };
+        miRefresh.Click += (_, _) => { _onRefresh?.Invoke(); ClosePanel(); };
+        var miUpdate = new MenuItem { Header = "检查更新" };
+        miUpdate.Click += (_, _) => { ClosePanel(); _onCheckUpdate?.Invoke(); };
+        var miSettings = new MenuItem { Header = "设置" };
+        // 设置窗独立浮在上面，不关主界面（用户要能同时看着面板调外观）
+        miSettings.Click += (_, _) => { _onSettings?.Invoke(); };
+        var miNewGroup = new MenuItem { Header = "新建分组…" };
+        miNewGroup.Click += (_, _) =>
+        {
+            menu.IsOpen = false;
+            _dialogOpen = true;
+            var name = TextPrompt.Ask(this, "新建分组", "给分组起个名字（例如 游戏 / 办公 / 影音），建好后把应用拖到它上面即可归类");
+            _dialogOpen = false;
+            if (string.IsNullOrWhiteSpace(name)) return;
+            AppGrouper.EnsureGroup(_cfg, name);
+            ConfigStore.Save(_cfg);
+            _category = "g:" + name.Trim();
+            SplitApps();
+            ApplyFilter();
+        };
+        menu.Items.Add(miRefresh);
+        menu.Items.Add(Sep());
+        menu.Items.Add(miNewGroup);
+        menu.Items.Add(Sep());
+        menu.Items.Add(miUpdate);
+        menu.Items.Add(miSettings);
+
+        // 省略号菜单的内容整体居中（含分隔线宽度对齐）
+        foreach (var item in menu.Items)
+            if (item is MenuItem mi)
+                mi.HorizontalContentAlignment = HorizontalAlignment.Center;
+
+        GuardMenu(menu);
+        menu.IsOpen = true;
+    }
+
+    private void OnCloseClick(object sender, RoutedEventArgs e) => ClosePanel();
+}

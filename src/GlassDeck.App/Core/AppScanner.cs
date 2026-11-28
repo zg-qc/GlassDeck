@@ -1,0 +1,297 @@
+using System.IO;
+using GlassDeck.Models;
+
+namespace GlassDeck.Core;
+
+/// <summary>
+/// 应用扫描：桌面图标 + 开始菜单快捷方式（用户 + 全局）+ UWP（shell:AppsFolder）+ 内置系统工具。
+/// 只在首次运行 / 手动刷新时执行，结果写进配置，之后启动直接读配置，不做全盘扫描。
+/// </summary>
+public static class AppScanner
+{
+    public const string GroupSystem = "系统工具";
+    public const string GroupDesktop = "桌面";
+
+    private static readonly string[] SkipNames =
+    {
+        "卸载", "uninstall", "卸载程序", "readme", "帮助", "help", "网站", "website",
+        "license", "许可", "更新", "update", "文档", "documentation"
+    };
+
+    public static List<AppEntry> Scan(Action<string> progress = null)
+    {
+        var list = new List<AppEntry>();
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        // 1) 桌面图标放最前面（用户最想先看到的就是自己桌面上的东西）
+        var desktopCount = ScanDesktop(list, seen);
+        progress?.Invoke($"桌面：{desktopCount} 项");
+
+        // 2) 系统工具单独成组，永远不进「全部」
+        var systemCount = ScanSystemTools(list, seen);
+        progress?.Invoke($"系统工具：{systemCount} 项");
+
+        // 3) 开始菜单
+        var beforeStart = list.Count;
+        ScanStartMenu(list, seen);
+        progress?.Invoke($"开始菜单：{list.Count - beforeStart} 项");
+
+        // 4) UWP / 商店应用
+        try
+        {
+            ScanUwp(list, seen);
+        }
+        catch (Exception ex)
+        {
+            ConfigStore.Log("UWP 扫描失败：" + ex.Message);
+        }
+
+        progress?.Invoke($"合计：{list.Count} 项");
+        return list
+            .OrderBy(a => a.Group == GroupSystem ? 2 : a.Group == GroupDesktop ? 0 : 1)
+            .ThenBy(a => a.Name, StringComparer.CurrentCulture)
+            .ToList();
+    }
+
+    // ---------------- 桌面 ----------------
+
+    private static readonly string[] DraggableExts = { ".lnk", ".url", ".exe", ".bat", ".cmd" };
+
+    /// <summary>能不能从桌面/资源管理器直接拖进来</summary>
+    public static bool IsDraggableFile(string path)
+    {
+        if (string.IsNullOrWhiteSpace(path)) return false;
+        try
+        {
+            if (Directory.Exists(path)) return false;
+            var ext = Path.GetExtension(path).ToLowerInvariant();
+            return DraggableExts.Contains(ext);
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    /// <summary>把一个 .lnk / .url / .exe / .bat / .cmd 变成一个面板条目（来源记成 desktop）</summary>
+    public static AppEntry FromFile(string path)
+    {
+        var name = Path.GetFileNameWithoutExtension(path);
+        var ext = Path.GetExtension(path).ToLowerInvariant();
+        AppEntry entry;
+        if (ext == ".lnk")
+        {
+            entry = ResolveShortcut(path, name);
+            // .lnk 解析不出目标时 ResolveShortcut 会退回 lnk 本身，照样能打开
+        }
+        else
+        {
+            entry = new AppEntry { Name = name, Path = path, LaunchTarget = path, Arguments = "" };
+        }
+        entry.Source = "desktop";
+        entry.Group = GroupDesktop;
+        return entry;
+    }
+
+    private static int ScanDesktop(List<AppEntry> list, HashSet<string> seen)
+    {
+        var added = 0;
+        foreach (var dir in new[]
+                 {
+                     Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory),
+                     Environment.GetFolderPath(Environment.SpecialFolder.CommonDesktopDirectory)
+                 })
+        {
+            if (!Directory.Exists(dir)) continue;
+            IEnumerable<string> files;
+            try { files = Directory.EnumerateFiles(dir); } catch { continue; }
+
+            foreach (var file in files)
+            {
+                var ext = Path.GetExtension(file).ToLowerInvariant();
+                if (ext is not (".lnk" or ".url" or ".exe" or ".bat" or ".cmd")) continue;
+
+                var name = Path.GetFileNameWithoutExtension(file);
+                if (string.IsNullOrWhiteSpace(name) || LooksLikeJunk(name)) continue;
+                if (!seen.Add(name)) continue;
+
+                AppEntry entry = ext == ".lnk"
+                    ? ResolveShortcut(file, name)
+                    : new AppEntry { Name = name, Path = file, LaunchTarget = file };
+
+                entry.Group = GroupDesktop;
+                entry.Source = "desktop";
+                list.Add(entry);
+                added++;
+            }
+        }
+        return added;
+    }
+
+    // ---------------- 系统工具 ----------------
+
+    private static readonly (string Name, string Target, string Args)[] SystemToolDefs =
+    {
+        ("任务管理器", @"C:\Windows\System32\Taskmgr.exe", ""),
+        ("文件资源管理器", @"C:\Windows\explorer.exe", ""),
+        ("设置", "ms-settings:", ""),
+        ("控制面板", @"C:\Windows\System32\control.exe", ""),
+        ("注册表编辑器", @"C:\Windows\regedit.exe", ""),
+        ("命令提示符", @"C:\Windows\System32\cmd.exe", ""),
+        ("Windows PowerShell", @"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe", ""),
+        ("Windows 终端", @"C:\Windows\System32\wt.exe", ""),
+        ("磁盘管理", @"C:\Windows\System32\diskmgmt.msc", ""),
+        ("设备管理器", @"C:\Windows\System32\devmgmt.msc", ""),
+        ("服务", @"C:\Windows\System32\services.msc", ""),
+        ("事件查看器", @"C:\Windows\System32\eventvwr.msc", ""),
+        ("系统配置", @"C:\Windows\System32\msconfig.exe", ""),
+        ("系统信息", @"C:\Windows\System32\msinfo32.exe", ""),
+        ("资源监视器", @"C:\Windows\System32\resmon.exe", ""),
+        ("性能监视器", @"C:\Windows\System32\perfmon.msc", ""),
+        ("计算机管理", @"C:\Windows\System32\compmgmt.msc", ""),
+        ("任务计划程序", @"C:\Windows\System32\taskschd.msc", ""),
+        ("磁盘清理", @"C:\Windows\System32\cleanmgr.exe", ""),
+        ("碎片整理", @"C:\Windows\System32\dfrgui.exe", ""),
+        ("系统还原", @"C:\Windows\System32\rstrui.exe", ""),
+        ("程序和功能", @"C:\Windows\System32\appwiz.cpl", ""),
+        ("网络连接", @"C:\Windows\System32\ncpa.cpl", ""),
+        ("电源选项", @"C:\Windows\System32\powercfg.cpl", ""),
+        ("系统属性", @"C:\Windows\System32\sysdm.cpl", ""),
+        ("日期和时间", @"C:\Windows\System32\timedate.cpl", ""),
+        ("Windows 安全中心", "windowsdefender:", ""),
+        ("计算器", "Microsoft.WindowsCalculator_8wekyb3d8bbwe!App", ""),
+        ("画图", "Microsoft.Paint_8wekyb3d8bbwe!App", ""),
+        ("截图工具", "Microsoft.ScreenSketch_8wekyb3d8bbwe!App", ""),
+        ("记事本", "Microsoft.WindowsNotepad_8wekyb3d8bbwe!App", ""),
+        ("Windows 更新", "ms-settings:windowsupdate", ""),
+    };
+
+    private static int ScanSystemTools(List<AppEntry> list, HashSet<string> seen)
+    {
+        var added = 0;
+        foreach (var def in SystemToolDefs)
+        {
+            if (!seen.Add(def.Name)) continue;
+
+            var isProtocol = def.Target.EndsWith(":") || def.Target.StartsWith("ms-settings");
+            var isUwp = def.Target.Contains('!');
+
+            if (!isProtocol && !isUwp && !File.Exists(def.Target)) continue;
+
+            list.Add(new AppEntry
+            {
+                Name = def.Name,
+                Path = isProtocol ? def.Target : isUwp ? "shell:AppsFolder\\" + def.Target : def.Target,
+                LaunchTarget = def.Target,
+                Arguments = def.Args,
+                Aumid = isUwp ? def.Target : "",
+                Group = GroupSystem,
+                Source = "system"
+            });
+            added++;
+        }
+        return added;
+    }
+
+    // ---------------- 开始菜单 ----------------
+
+    private static void ScanStartMenu(List<AppEntry> list, HashSet<string> seen)
+    {
+        foreach (var dir in ShortcutDirs())
+        {
+            if (!Directory.Exists(dir)) continue;
+            IEnumerable<string> files;
+            try { files = Directory.EnumerateFiles(dir, "*.lnk", SearchOption.AllDirectories); }
+            catch { continue; }
+
+            foreach (var lnk in files)
+            {
+                var name = Path.GetFileNameWithoutExtension(lnk);
+                if (string.IsNullOrWhiteSpace(name) || LooksLikeJunk(name)) continue;
+                if (!seen.Add(name)) continue;
+
+                var entry = ResolveShortcut(lnk, name);
+                if (entry != null) list.Add(entry);
+            }
+        }
+    }
+
+    private static IEnumerable<string> ShortcutDirs()
+    {
+        yield return Environment.GetFolderPath(Environment.SpecialFolder.CommonStartMenu) + @"\Programs";
+        yield return Environment.GetFolderPath(Environment.SpecialFolder.StartMenu) + @"\Programs";
+        yield return Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), @"AppData\Roaming\Microsoft\Windows\Start Menu\Programs");
+    }
+
+    private static bool LooksLikeJunk(string name)
+    {
+        var lower = name.ToLowerInvariant();
+        return SkipNames.Any(k => lower.Contains(k));
+    }
+
+    private static AppEntry ResolveShortcut(string lnkPath, string name)
+    {
+        string target = null, args = "";
+        try
+        {
+            var shellType = Type.GetTypeFromProgID("WScript.Shell");
+            if (shellType != null)
+            {
+                dynamic shell = Activator.CreateInstance(shellType);
+                dynamic sc = shell.CreateShortcut(lnkPath);
+                target = sc.TargetPath as string;
+                args = sc.Arguments as string ?? "";
+            }
+        }
+        catch (Exception ex)
+        {
+            ConfigStore.Log($"解析快捷方式失败 {name}: {ex.Message}");
+        }
+
+        // 一些商店/协议类快捷方式 TargetPath 为空，则退回用 lnk 本身
+        return new AppEntry
+        {
+            Name = name,
+            Path = File.Exists(target) ? target : lnkPath,
+            LaunchTarget = File.Exists(target) ? target : lnkPath,
+            Arguments = args,
+            Group = "未分组",
+            Source = "start"
+        };
+    }
+
+    private static void ScanUwp(List<AppEntry> list, HashSet<string> seen)
+    {
+        var shellType = Type.GetTypeFromProgID("Shell.Application");
+        if (shellType == null) return;
+
+        dynamic shell = Activator.CreateInstance(shellType);
+        dynamic folder = shell.NameSpace("shell:AppsFolder");
+        if (folder == null) return;
+
+        foreach (dynamic item in folder.Items())
+        {
+            try
+            {
+                string name = item.Name as string;
+                string aumid = item.Path as string;
+                if (string.IsNullOrWhiteSpace(name) || string.IsNullOrWhiteSpace(aumid)) continue;
+                if (!aumid.Contains('!')) continue;              // 只要 UWP
+                if (!seen.Add(name)) continue;
+                if (LooksLikeJunk(name)) continue;
+
+                list.Add(new AppEntry
+                {
+                    Name = name,
+                    Path = "shell:AppsFolder\\" + aumid,
+                    LaunchTarget = aumid,
+                    Aumid = aumid,
+                    Group = "未分组",
+                    Source = "uwp"
+                });
+            }
+            catch { /* 单个条目失败不影响整体 */ }
+        }
+    }
+}

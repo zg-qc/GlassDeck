@@ -1,0 +1,19 @@
+# 构建产物
+src/**/bin/
+src/**/obj/
+src/**/*.log
+dist/
+
+# 本机工具链（本地 SDK，1GB 级别，不能进仓库）
+.tools/
+
+# 运行期数据 / 缓存 / 用户配置（含个人应用清单，绝对不能公开）
+cache/
+userdata/
+
+# 编辑器与系统杂项
+.vs/
+*.user
+*.suo
+Thumbs.db
+desktop.ini

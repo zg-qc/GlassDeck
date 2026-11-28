@@ -1,0 +1,154 @@
+using System.Runtime.InteropServices;
+
+namespace GlassDeck.Interop;
+
+internal static class Native
+{
+    [StructLayout(LayoutKind.Sequential)]
+    internal struct POINT { public int X, Y; }
+
+    [StructLayout(LayoutKind.Sequential)]
+    internal struct SIZE { public int cx, cy; public SIZE(int w, int h) { cx = w; cy = h; } }
+
+    [StructLayout(LayoutKind.Sequential)]
+    internal struct RECT { public int Left, Top, Right, Bottom; }
+
+    [DllImport("user32.dll")] internal static extern bool GetCursorPos(out POINT p);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] internal static extern IntPtr FindWindow(string cls, string title);
+    [DllImport("user32.dll")] internal static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
+    [DllImport("user32.dll")] internal static extern bool SetForegroundWindow(IntPtr hWnd);
+    [DllImport("kernel32.dll")] internal static extern bool SetPriorityClass(IntPtr hProcess, uint dwPriorityClass);
+    [DllImport("kernel32.dll")] internal static extern IntPtr GetCurrentProcess();
+    [DllImport("kernel32.dll")] internal static extern bool GetSystemTimes(out long idle, out long kernel, out long user);
+    [DllImport("gdi32.dll")] internal static extern bool DeleteObject(IntPtr hObject);
+
+    // ---- 直接从 DIB 读像素（保留 alpha，避免图标边缘发黑）----
+    [StructLayout(LayoutKind.Sequential)]
+    internal struct BITMAP
+    {
+        public int bmType, bmWidth, bmHeight, bmWidthBytes;
+        public ushort bmPlanes, bmBitsPixel;
+        public IntPtr bmBits;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    internal struct BITMAPINFOHEADER
+    {
+        public uint biSize;
+        public int biWidth, biHeight;
+        public ushort biPlanes, biBitCount;
+        public uint biCompression, biSizeImage;
+        public int biXPelsPerMeter, biYPelsPerMeter;
+        public uint biClrUsed, biClrImportant;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    internal struct BITMAPINFO
+    {
+        public BITMAPINFOHEADER bmiHeader;
+        public uint bmiColors0;
+    }
+
+    [DllImport("gdi32.dll", SetLastError = true)]
+    internal static extern int GetObject(IntPtr h, int c, ref BITMAP pv);
+    [DllImport("gdi32.dll")] internal static extern IntPtr CreateCompatibleDC(IntPtr hdc);
+    [DllImport("gdi32.dll")] internal static extern bool DeleteDC(IntPtr hdc);
+    [DllImport("gdi32.dll")] internal static extern IntPtr SelectObject(IntPtr hdc, IntPtr h);
+    [DllImport("gdi32.dll")]
+    internal static extern int GetDIBits(IntPtr hdc, IntPtr hbm, uint start, uint lines,
+        byte[] bits, ref BITMAPINFO bmi, uint usage);
+    [DllImport("user32.dll")] internal static extern bool IsWindowVisible(IntPtr hWnd);
+    [DllImport("psapi.dll")] internal static extern bool EmptyWorkingSet(IntPtr hProcess);
+    [DllImport("user32.dll")] internal static extern bool GetWindowRect(IntPtr hWnd, out RECT r);
+    [DllImport("user32.dll")] internal static extern bool SetWindowPos(IntPtr hWnd, IntPtr after, int x, int y, int cx, int cy, uint flags);
+    [DllImport("user32.dll")] internal static extern uint GetDpiForWindow(IntPtr hWnd);
+    [DllImport("user32.dll")] internal static extern bool PostMessage(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] internal static extern IntPtr FindWindowEx(IntPtr parent, IntPtr after, string cls, string title);
+    [DllImport("user32.dll")] internal static extern bool RegisterHotKey(IntPtr hWnd, int id, uint fsModifiers, uint vk);
+    [DllImport("user32.dll")] internal static extern bool UnregisterHotKey(IntPtr hWnd, int id);
+
+    internal static readonly IntPtr HWND_TOPMOST = new IntPtr(-1);
+    internal static readonly IntPtr HWND_NOTOPMOST = new IntPtr(-2);
+    internal const uint SWP_NOSIZE = 0x0001;
+    internal const uint SWP_NOMOVE = 0x0002;
+    internal const uint SWP_NOACTIVATE = 0x0010;
+    internal const uint SWP_HIDEWINDOW = 0x0080;
+    internal const uint SWP_SHOWWINDOW = 0x0040;
+
+    internal const uint BELOW_NORMAL_PRIORITY_CLASS = 0x00004000;
+    internal const int SW_SHOWNOACTIVATE = 4;
+    internal const int SW_HIDE = 0;
+    internal const int SW_SHOW = 5;
+
+    // ---- 热键 / 桌面图标 / 任务栏 ----
+    internal const uint WM_COMMAND = 0x0111;
+    internal const int WM_HOTKEY = 0x0312;
+    internal const uint MOD_ALT = 0x0001;
+    internal const uint MOD_CONTROL = 0x0002;
+    internal const uint MOD_SHIFT = 0x0004;
+    internal const uint MOD_WIN = 0x0008;
+    /// <summary>发给 Progman 的"切换桌面图标"命令号</summary>
+    internal const int DESKTOP_ICONS_TOGGLE = 0x7402;
+
+    // ---- Shell 图标（可拿到 256px 真图标，含 UWP）----
+    [Flags]
+    internal enum SIIGBF : uint
+    {
+        NONE = 0,
+        BIGGERSIZEOK = 0x1,
+        MEMORYONLY = 0x2,
+        ICONONLY = 0x4,
+        THUMBNAILONLY = 0x8,
+        INCACHEONLY = 0x10,
+        CROPTOSQUARE = 0x20,
+        WIDETHUMBNAILS = 0x40,
+        ICONBACKGROUND = 0x80,
+        SCALEUP = 0x100
+    }
+
+    [ComImport, Guid("bcc18b79-ba16-442f-80c4-8a59c30c463b"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    internal interface IShellItemImageFactory
+    {
+        [PreserveSig] int GetImage(SIZE size, SIIGBF flags, out IntPtr phbm);
+    }
+
+    [DllImport("shell32.dll", CharSet = CharSet.Unicode, PreserveSig = false)]
+    internal static extern void SHCreateItemFromParsingName(
+        [MarshalAs(UnmanagedType.LPWStr)] string path,
+        IntPtr pbc,
+        [MarshalAs(UnmanagedType.LPStruct)] Guid riid,
+        [MarshalAs(UnmanagedType.Interface)] out object ppv);
+
+    /// <summary>文件里一共有几个图标资源（-1 = 不是可读文件）；0 表示这 exe 压根没塞图标</summary>
+    [DllImport("shell32.dll", CharSet = CharSet.Unicode)]
+    internal static extern int ExtractIconEx(string file, int index, IntPtr[] large, IntPtr[] small, int count);
+
+    /// <summary>按指定像素从 exe/dll 里取图标（比 Shell 给的 32px 放大更清楚）。
+    /// 注意：别用 PrivateExtractIcons，它在 shell32 里只有序数导出、按名字找不到。</summary>
+    [DllImport("shell32.dll", CharSet = CharSet.Unicode)]
+    internal static extern int SHDefExtractIconW(string file, int index, uint flags,
+        out IntPtr phiconLarge, out IntPtr phiconSmall, uint nIconSize);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    internal static extern bool DestroyIcon(IntPtr hIcon);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    internal static extern bool DrawIconEx(IntPtr hdc, int x, int y, IntPtr hIcon,
+        int cx, int cy, int istep, IntPtr hbr, uint flags);
+
+    internal const uint DI_NORMAL = 0x0003;
+
+    /// <summary>当前系统 CPU 忙率（0~1），只读一次系统计数器，开销可忽略</summary>
+    internal static double CpuBusyRatio(out long idleDelta, out long totalDelta)
+    {
+        idleDelta = 0; totalDelta = 0;
+        long i1, k1, u1, i2, k2, u2;
+        if (!GetSystemTimes(out i1, out k1, out u1)) return 1;
+        Thread.Sleep(500);
+        if (!GetSystemTimes(out i2, out k2, out u2)) return 1;
+        idleDelta = i2 - i1;
+        totalDelta = (k2 - k1) + (u2 - u1);
+        if (totalDelta <= 0) return 1;
+        return 1.0 - (double)idleDelta / totalDelta;
+    }
+}

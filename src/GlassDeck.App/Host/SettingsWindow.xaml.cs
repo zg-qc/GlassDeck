@@ -1,0 +1,362 @@
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Input;
+using System.Windows.Interop;
+using System.Windows.Media;
+using System.Windows.Threading;
+using GlassDeck.Core;
+using GlassDeck.Interop;
+using GlassDeck.Models;
+
+namespace GlassDeck.Host;
+
+/// <summary>
+/// 设置窗：按「主界面 / 底部栏」两栏分组，拖动即时生效。
+/// 不用 MessageBox，避免弹窗打断 Dock 的置顶层级。
+/// </summary>
+public partial class SettingsWindow : Window
+{
+    private readonly Settings _cfg;
+    private readonly Action _onDockChanged;
+    private readonly Action _onDockTint;
+    private readonly Action _onPanelChanged;
+    private readonly Action _onCenterDock;
+    private readonly Action _onCenterPanel;
+    private readonly DispatcherTimer _apply;
+    private readonly System.Windows.Forms.Screen _screen;
+    private bool _init;
+    private bool _placed;
+    private bool _hotkeyTab;
+
+    public SettingsWindow(Settings cfg, Action onDockChanged, Action onDockTint, Action onPanelChanged,
+        Action onCenterDock, Action onCenterPanel, System.Windows.Forms.Screen screen)
+    {
+        InitializeComponent();
+        _cfg = cfg;
+        _onDockChanged = onDockChanged;
+        _onDockTint = onDockTint;
+        _onPanelChanged = onPanelChanged;
+        _onCenterDock = onCenterDock;
+        _onCenterPanel = onCenterPanel;
+        _screen = screen;
+
+        _apply = new DispatcherTimer(DispatcherPriority.Background) { Interval = TimeSpan.FromMilliseconds(180) };
+        _apply.Tick += (_, _) =>
+        {
+            _apply.Stop();
+            ConfigStore.Save(_cfg);
+        };
+
+        // 快捷键输入后等手停 320ms 再注册，免得一边敲一边报"注册失败"
+        _init = true;
+        SizeSlider.Value = Math.Clamp(cfg.Dock.IconSize, 26, 96);
+        CountSlider.Value = Math.Clamp(cfg.Dock.MaxPinned, 8, 30);
+        DockTintSlider.Value = 100 - Math.Clamp((int)cfg.Dock.OpacityPercent, 0, 100);
+        TintSlider.Value = Math.Clamp(cfg.Panel.OpacityPercent, 10, 90);
+        PaintHotkeyText(HotkeyDesktopText, cfg.Hotkeys.HideDesktopIcons);
+        PaintHotkeyText(HotkeyTaskbarText, cfg.Hotkeys.HideTaskbar);
+        RefreshLabels();
+        RefreshLocks();
+        ShowTab(false);
+        _init = false;
+
+        SizeSlider.ValueChanged += (_, _) => OnSize();
+        CountSlider.ValueChanged += (_, _) => OnCount();
+        DockTintSlider.ValueChanged += (_, _) => OnDockTint();
+        TintSlider.ValueChanged += (_, _) => OnTint();
+
+        LockDockBtn.MouseLeftButtonDown += (_, e) => { e.Handled = true; ToggleDockLock(); };
+        LockPanelBtn.MouseLeftButtonDown += (_, e) => { e.Handled = true; TogglePanelLock(); };
+
+        DragBar.MouseLeftButtonDown += (_, e) =>
+        {
+            e.Handled = true;
+            if (e.ButtonState == MouseButtonState.Pressed) DragMove();
+        };
+        // 分页切换
+        TabAppearance.MouseLeftButtonDown += (_, e) => { e.Handled = true; ShowTab(false); };
+        TabHotkey.MouseLeftButtonDown += (_, e) => { e.Handled = true; ShowTab(true); };
+
+        // 快捷键捕获：点一下框 → 整窗接管键盘 → 直接按组合键即保存
+        HotkeyDesktopShell.MouseLeftButtonDown += (_, e) => { e.Handled = true; StartCapture("desktop"); };
+        HotkeyTaskbarShell.MouseLeftButtonDown += (_, e) => { e.Handled = true; StartCapture("taskbar"); };
+        HotkeyClearBtn.Click += (_, _) =>
+        {
+            _cfg.Hotkeys.HideDesktopIcons = "";
+            _cfg.Hotkeys.HideTaskbar = "";
+            PaintHotkeyText(HotkeyDesktopText, "");
+            PaintHotkeyText(HotkeyTaskbarText, "");
+            ApplyHotkeys();
+        };
+        CloseBtn.Click += (_, _) => Close();
+        DoneBtn.Click += (_, _) => Close();
+        ResetBtn.Click += (_, _) => ResetDefaults();
+        CenterDockBtn.Click += (_, _) => { ConfigStore.Log("设置：底部栏居中"); _onCenterDock?.Invoke(); };
+        CenterPanelBtn.Click += (_, _) => { ConfigStore.Log("设置：主界面居中"); _onCenterPanel?.Invoke(); };
+        PreviewKeyDown += OnWindowKey;
+
+        Loaded += (_, _) => PlaceOnScreen();
+        Closed += (_, _) => ConfigStore.Log("设置窗关闭");
+
+        // 首帧就落在 Dock 那块屏上：WindowStartupLocation=CenterScreen 会跟着鼠标
+        // 跑到副屏去，这里先按目标屏工作区给初值（主屏 100% 缩放时即像素值）
+        if (_screen != null)
+        {
+            var wa = _screen.WorkingArea;
+            Left = wa.X + (wa.Width - Width) / 2;
+            Top = wa.Y + (wa.Height - Height) / 2;
+            ConfigStore.Log($"设置窗初值 {Left},{Top}");
+        }
+    }
+
+    /// <summary>
+    /// 摆到 Dock 所在那块屏幕的中间。不能靠 WindowStartupLocation=CenterScreen——
+    /// 多屏 + 异构 DPI 下它会被算到副屏上去。
+    /// </summary>
+    private void PlaceOnScreen()
+    {
+        if (_placed) return;
+        _placed = true;
+
+        var hwnd = new WindowInteropHelper(this).Handle;
+        if (hwnd == IntPtr.Zero) return;
+
+        var wa = _screen?.WorkingArea;
+        var r = default(Native.RECT);
+        Native.GetWindowRect(hwnd, out r);
+        var w = r.Right - r.Left;
+        var h = r.Bottom - r.Top;
+        if (wa == null || w <= 0 || h <= 0) return;
+
+        var x = wa.Value.X + (wa.Value.Width - w) / 2;
+        var y = wa.Value.Y + (wa.Value.Height - h) / 2 - 40;
+        Native.SetWindowPos(hwnd, Native.HWND_TOPMOST, x, y, 0, 0,
+            Native.SWP_NOSIZE | Native.SWP_NOACTIVATE);
+        ConfigStore.Log($"设置窗定位 {x},{y} {w}x{h}");
+    }
+
+    /// <summary>两块内容只能看到一块，页签跟着高亮</summary>
+    private void ShowTab(bool hotkey)
+    {
+        _hotkeyTab = hotkey;
+        AppearancePanel.Visibility = hotkey ? Visibility.Collapsed : Visibility.Visible;
+        HotkeyPanel.Visibility = hotkey ? Visibility.Visible : Visibility.Collapsed;
+        PaintTab(TabAppearance, TabAppearanceText, !hotkey);
+        PaintTab(TabHotkey, TabHotkeyText, hotkey);
+        if (hotkey) HotkeyStatus.Text = Hotkeys.Apply(_cfg);
+    }
+
+    private static void PaintTab(Border host, TextBlock text, bool on)
+    {
+        host.Background = new SolidColorBrush(on
+            ? Color.FromArgb(46, 124, 196, 255)
+            : Color.FromArgb(20, 255, 255, 255));
+        host.BorderBrush = new SolidColorBrush(on
+            ? Color.FromArgb(255, 143, 227, 255)
+            : Color.FromArgb(46, 255, 255, 255));
+        text.Foreground = new SolidColorBrush(on
+            ? Color.FromArgb(255, 255, 255, 255)
+            : Color.FromArgb(190, 255, 255, 255));
+    }
+
+    /// <summary>正在等用户按组合键：desktop / taskbar / null</summary>
+    private string _capture;
+
+    private void StartCapture(string target)
+    {
+        _capture = target;
+        if (target == "desktop")
+            HotkeyDesktopText.Text = "按下组合键…";
+        else
+            HotkeyTaskbarText.Text = "按下组合键…";
+
+        HotkeyDesktopShell.BorderBrush = new SolidColorBrush(Color.FromArgb(
+            (byte)(target == "desktop" ? 255 : 46), (byte)143, (byte)227, (byte)255));
+        HotkeyTaskbarShell.BorderBrush = new SolidColorBrush(Color.FromArgb(
+            (byte)(target == "taskbar" ? 255 : 46), (byte)143, (byte)227, (byte)255));
+
+        Keyboard.Focus(this);
+        Activate();
+    }
+
+    /// <summary>捕获中：Esc 取消，只按修饰键先等着，按下主键即保存</summary>
+    private void OnWindowKey(object sender, KeyEventArgs e)
+    {
+        if (_capture == null)
+        {
+            if (e.Key == Key.Escape) Close();
+            return;
+        }
+
+        e.Handled = true;
+        if (e.Key == Key.Escape)
+        {
+            _capture = null;
+            PaintHotkeyText(HotkeyDesktopText, _cfg.Hotkeys.HideDesktopIcons);
+            PaintHotkeyText(HotkeyTaskbarText, _cfg.Hotkeys.HideTaskbar);
+            StartCaptureDone();
+            return;
+        }
+
+        var text = Hotkeys.Format(e);
+        if (text == null) return;          // 还在按修饰键
+
+        if (_capture == "desktop")
+        {
+            _cfg.Hotkeys.HideDesktopIcons = text;
+            PaintHotkeyText(HotkeyDesktopText, text);
+        }
+        else
+        {
+            _cfg.Hotkeys.HideTaskbar = text;
+            PaintHotkeyText(HotkeyTaskbarText, text);
+        }
+        _capture = null;
+        StartCaptureDone();
+        ApplyHotkeys();
+    }
+
+    private void StartCaptureDone()
+    {
+        HotkeyDesktopShell.BorderBrush = new SolidColorBrush(Color.FromArgb(46, 255, 255, 255));
+        HotkeyTaskbarShell.BorderBrush = new SolidColorBrush(Color.FromArgb(46, 255, 255, 255));
+    }
+
+    private static void PaintHotkeyText(TextBlock text, string value)
+    {
+        var v = (value ?? "").Trim();
+        text.Text = v.Length == 0 ? "未设置" : v;
+        text.Foreground = new SolidColorBrush(v.Length == 0
+            ? Color.FromArgb(120, 255, 255, 255)
+            : Color.FromArgb(230, 255, 255, 255));
+    }
+
+    private void ApplyHotkeys()
+    {
+        ConfigStore.Save(_cfg);
+        _init = true;
+        HotkeyStatus.Text = Hotkeys.Apply(_cfg);
+        _init = false;
+    }
+
+    private void RefreshLabels()
+    {
+        SizeVal.Text = $"{(int)SizeSlider.Value} px";
+        CountVal.Text = $"{(int)CountSlider.Value} 个";
+        DockTintVal.Text = $"{(int)DockTintSlider.Value}%";        TintVal.Text = $"{(int)TintSlider.Value}%";
+    }
+
+    /// <summary>两个「位置固定」开关的当前状态改成对应配色</summary>
+    private void RefreshLocks()
+    {
+        PaintLock(LockDockBtn, LockDockText, _cfg.Placement.DockLocked);
+        PaintLock(LockPanelBtn, LockPanelText, _cfg.Panel.Locked);
+    }
+
+    private static void PaintLock(Border host, TextBlock text, bool locked)
+    {
+        if (locked)
+        {
+            text.Text = "已固定";
+            text.Foreground = new SolidColorBrush(Color.FromArgb(255, 255, 255, 255));
+            host.Background = new SolidColorBrush(Color.FromArgb(46, 124, 196, 255));
+            host.BorderBrush = new SolidColorBrush(Color.FromArgb(90, 143, 227, 255));
+        }
+        else
+        {
+            text.Text = "未固定";
+            text.Foreground = new SolidColorBrush(Color.FromArgb(190, 255, 255, 255));
+            host.Background = new SolidColorBrush(Color.FromArgb(31, 255, 255, 255));
+            host.BorderBrush = new SolidColorBrush(Color.FromArgb(46, 255, 255, 255));
+        }
+    }
+
+    private void ToggleDockLock()
+    {
+        _cfg.Placement.DockLocked = !_cfg.Placement.DockLocked;
+        ConfigStore.Log("设置：底部栏位置固定 " + (_cfg.Placement.DockLocked ? "开" : "关"));
+        RefreshLocks();
+        ConfigStore.Save(_cfg);
+    }
+
+    private void TogglePanelLock()
+    {
+        _cfg.Panel.Locked = !_cfg.Panel.Locked;
+        ConfigStore.Log("设置：主界面位置固定 " + (_cfg.Panel.Locked ? "开" : "关"));
+        RefreshLocks();
+        ConfigStore.Save(_cfg);
+    }
+
+    private void OnSize()
+    {
+        RefreshLabels();
+        if (_init) return;
+        ConfigStore.Log("设置：图标大小 " + (int)SizeSlider.Value);
+        _cfg.Dock.IconSize = (int)SizeSlider.Value;
+        _onDockChanged?.Invoke();
+        _apply.Stop();
+        _apply.Start();
+    }
+
+    private void OnCount()
+    {
+        RefreshLabels();
+        if (_init) return;
+        ConfigStore.Log("设置：最大数量 " + (int)CountSlider.Value);
+        _cfg.Dock.MaxPinned = (int)CountSlider.Value;
+        _onDockChanged?.Invoke();
+        _apply.Stop();
+        _apply.Start();
+    }
+
+    private void OnDockTint()
+    {
+        RefreshLabels();
+        if (_init) return;
+        var transparency = (int)DockTintSlider.Value;
+        ConfigStore.Log("设置：底部栏背景透明度 " + transparency);
+        // 配置里存"背景可见度"：透明度 100% = 完全看不见背景（只剩图标）
+        _cfg.Dock.OpacityPercent = 100 - transparency;
+        _onDockTint?.Invoke();
+        _apply.Stop();
+        _apply.Start();
+    }
+
+    private void OnTint()
+    {
+        RefreshLabels();
+        if (_init) return;
+        ConfigStore.Log("设置：主界面透明度 " + (int)TintSlider.Value);
+        _cfg.Panel.OpacityPercent = (int)TintSlider.Value;
+        _onPanelChanged?.Invoke();
+        _apply.Stop();
+        _apply.Start();
+    }
+
+    private void ResetDefaults()
+    {
+        _init = true;
+        SizeSlider.Value = 52;
+        CountSlider.Value = 20;
+        DockTintSlider.Value = 0;
+        TintSlider.Value = 42;
+        RefreshLabels();
+        _init = false;
+
+        _cfg.Dock.IconSize = 52;
+        _cfg.Dock.MaxPinned = 20;
+        _cfg.Dock.OpacityPercent = 100;
+        _cfg.Panel.OpacityPercent = 42;
+
+        _cfg.Hotkeys.HideDesktopIcons = "Ctrl+Alt+D";
+        _cfg.Hotkeys.HideTaskbar = "Ctrl+Alt+T";
+        PaintHotkeyText(HotkeyDesktopText, _cfg.Hotkeys.HideDesktopIcons);
+        PaintHotkeyText(HotkeyTaskbarText, _cfg.Hotkeys.HideTaskbar);
+        ApplyHotkeys();
+
+        ConfigStore.Save(_cfg);
+        _onDockChanged?.Invoke();
+        _onDockTint?.Invoke();
+        _onPanelChanged?.Invoke();
+    }
+}
