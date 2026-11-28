@@ -95,8 +95,9 @@ if (-not [string]::IsNullOrWhiteSpace($OldZip)) {
         $newRel = Get-ChildItem $appDir -File -Recurse | ForEach-Object { $_.FullName.Substring($appDir.Length + 1) }
         $dead = @($oldRel | Where-Object { $newRel -notcontains $_ })
         if ($dead.Count -gt 0) {
+            # remove.txt 给更新器用：从自包含旧包升上来时，先备份再删掉多余的运行时文件。
             $dead | Set-Content (Join-Path $packDir "remove.txt") -Encoding UTF8
-            Write-Host ("结构变化：旧包里 {0} 个文件在新包里不存在，已写入 remove.txt（更新时先备份再删）" -f $dead.Count) -ForegroundColor Yellow
+            Write-Host ("结构变化：旧包里 {0} 个文件在新包里不存在，已写入 remove.txt" -f $dead.Count) -ForegroundColor Yellow
         }
         Remove-Item $oldDir -Recurse -Force
     } else {

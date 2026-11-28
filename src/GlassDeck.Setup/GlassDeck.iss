@@ -1,4 +1,4 @@
-; GlassDeck 安装包脚本（Inno Setup 6）
+﻿; GlassDeck 安装包脚本（Inno Setup 6）
 ; 构建：iscc /DAppVersion=1.0.2 GlassDeck.iss
 ; 输入：..\..\dist\app\（由 tools\make-release.ps1 生成，含 GlassDeck.Updater.exe）
 
@@ -57,6 +57,26 @@ AdditionalIcons=附加快捷方式：
 [Tasks]
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"
 Name: "autostart"; Description: "开机自动启动（登录后延迟加载，不抢占开机速度）"; GroupDescription: "启动项："
+
+[InstallDelete]
+; 1.0.3 是自包含包，安装目录里有一整套 .NET 运行时；1.0.4 起改成框架依赖，这些文件必须清掉，
+; 否则 apphost 会优先加载旧的 hostfxr/coreclr，新程序根本起不来（表现为双击没反应）。
+; 只删安装目录里的运行时文件，配置和图标缓存都在数据目录，不受影响。
+Type: files; Name: "{app}\*.dll"
+Type: files; Name: "{app}\createdump.exe"
+Type: filesandordirs; Name: "{app}\zh-Hans"
+Type: filesandordirs; Name: "{app}\cs"
+Type: filesandordirs; Name: "{app}\de"
+Type: filesandordirs; Name: "{app}\es"
+Type: filesandordirs; Name: "{app}\fr"
+Type: filesandordirs; Name: "{app}\it"
+Type: filesandordirs; Name: "{app}\ja"
+Type: filesandordirs; Name: "{app}\ko"
+Type: filesandordirs; Name: "{app}\pl"
+Type: filesandordirs; Name: "{app}\pt-BR"
+Type: filesandordirs; Name: "{app}\ru"
+Type: filesandordirs; Name: "{app}\tr"
+Type: filesandordirs; Name: "{app}\zh-Hant"
 
 [Files]
 Source: "..\..\dist\app\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs

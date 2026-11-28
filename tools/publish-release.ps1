@@ -1,0 +1,83 @@
+﻿# 用 GitHub API 发布 Release 并上传资产（令牌取自 GitHub Desktop 凭据，仅本机使用，不落盘）
+param(
+    [Parameter(Mandatory = $true)][string]$Version,
+    [string]$Repo = "zg-qc/GlassDeck",
+    [string]$Tag = "",
+    [string]$Name = "",
+    [string]$BodyFile = "",
+    [string[]]$Assets = @(),
+    [string]$AssetList = "",
+    [switch]$Existing,
+    [switch]$DryRun
+)
+
+$ErrorActionPreference = "Stop"
+if ([string]::IsNullOrWhiteSpace($Tag)) { $Tag = "v$Version" }
+if ([string]::IsNullOrWhiteSpace($Name)) { $Name = "GlassDeck $Version" }
+
+# ---- 取令牌 ----
+$sig = @'
+using System;
+using System.Runtime.InteropServices;
+public class GdCred {
+  [StructLayout(LayoutKind.Sequential)] public struct CREDENTIAL { public int Flags; public int Type; public IntPtr TargetName; public IntPtr Comment; public long LastWritten; public int CredentialBlobSize; public IntPtr CredentialBlob; public int Persist; public int AttributeCount; public IntPtr Attributes; public IntPtr TargetAlias; public IntPtr UserName; }
+  [DllImport("advapi32.dll", CharSet=CharSet.Unicode, SetLastError=true)] public static extern bool CredRead(string target, int type, int flags, out IntPtr cred);
+  [DllImport("advapi32.dll")] public static extern void CredFree(IntPtr cred);
+}
+'@
+Add-Type -TypeDefinition $sig
+$ptr = [IntPtr]::Zero
+if (-not [GdCred]::CredRead("GitHub - https://api.github.com/zg-qc", 1, 0, [ref]$ptr)) { throw "读不到 GitHub Desktop 保存的凭据" }
+$cred = [Runtime.InteropServices.Marshal]::PtrToStructure($ptr, [type][GdCred+CREDENTIAL])
+$bytes = New-Object byte[] $cred.CredentialBlobSize
+[Runtime.InteropServices.Marshal]::Copy($cred.CredentialBlob, $bytes, 0, $cred.CredentialBlobSize)
+[GdCred]::CredFree($ptr)
+$txt = [Text.Encoding]::UTF8.GetString($bytes)
+if ($txt.TrimStart().StartsWith("{")) { $tok = ($txt | ConvertFrom-Json).accessToken } else { $tok = $txt.Trim() }
+
+# ---- 组装 release 请求 ----
+$body = ""
+if ($BodyFile -and (Test-Path $BodyFile)) { $body = [IO.File]::ReadAllText($BodyFile, [Text.Encoding]::UTF8) }
+$req = [ordered]@{
+    tag_name         = $Tag
+    target_commitish = "main"
+    name             = $Name
+    body             = $body
+    draft            = $false
+    prerelease       = $false
+}
+$jsonPath = Join-Path $env:TEMP ("gd-rel-" + $Version + ".json")
+[IO.File]::WriteAllText($jsonPath, ($req | ConvertTo-Json -Depth 4), (New-Object Text.UTF8Encoding $false))
+
+$hdr = @("-H", "Authorization: Bearer $tok", "-H", "User-Agent: GlassDeck-release", "-H", "Accept: application/vnd.github+json")
+$url = "https://api.github.com/repos/$Repo/releases"
+if ($DryRun) { Write-Host "DRY: POST $url  tag=$Tag name=$Name assets=$($Assets.Count)"; exit 0 }
+
+$respPath = Join-Path $env:TEMP ("gd-rel-resp-" + $Version + ".json")
+if ($Existing) {
+    $code = & curl.exe -s -o $respPath -w "%{http_code}" @hdr "https://api.github.com/repos/$Repo/releases/tags/$Tag"
+    Write-Host "读取已有 Release：HTTP $code"
+    if ($code -ne "200") { Get-Content $respPath -Raw | Write-Host; throw "找不到 Release $Tag" }
+} else {
+    $code = & curl.exe -s -o $respPath -w "%{http_code}" @hdr -H "Content-Type: application/json; charset=utf-8" --data-binary "@$jsonPath" $url
+    Write-Host "创建 Release：HTTP $code"
+    if ($code -ne "201") { Get-Content $respPath -Raw | Write-Host; throw "创建 Release 失败" }
+}
+
+$rel = Get-Content $respPath -Raw | ConvertFrom-Json
+$uploadUrl = ($rel.upload_url -replace "\{.*\}", "")
+Write-Host ("Release: " + $rel.html_url)
+
+if ($AssetList -and (Test-Path -LiteralPath $AssetList)) {
+    $Assets = @([IO.File]::ReadAllLines($AssetList, [Text.Encoding]::UTF8) | Where-Object { $_.Trim() } | ForEach-Object { $_.Trim() })
+}
+
+foreach ($a in $Assets) {
+    if (-not (Test-Path -LiteralPath $a)) { throw "资产不存在：$a" }    $name = Split-Path -Leaf $a
+    $u = $uploadUrl + "?name=" + [uri]::EscapeDataString($name)
+    $code = & curl.exe -s -o NUL -w "%{http_code}" @hdr -H "Content-Type: application/octet-stream" --data-binary "@$a" $u
+    Write-Host ("上传 $name ：HTTP $code（" + [math]::Round((Get-Item $a).Length / 1MB, 2) + " MB）")
+    if ($code -ne "201") { throw "上传失败：$name" }
+}
+
+Write-Host "完成。下载地址：https://github.com/$Repo/releases/tag/$Tag"
