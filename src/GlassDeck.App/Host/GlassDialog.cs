@@ -134,23 +134,7 @@ internal static class GlassDialog
 
         win.Loaded += (_, _) =>
         {
-            try
-            {
-                if (owner != null && owner.IsVisible)
-                {
-                    var cx = owner.Left + owner.Width / 2 - win.ActualWidth / 2;
-                    var cy = owner.Top + owner.Height / 2 - win.ActualHeight / 2;
-                    win.Left = cx;
-                    win.Top = cy;
-                }
-                else
-                {
-                    var wa = SystemParameters.WorkArea;
-                    win.Left = wa.Left + (wa.Width - win.ActualWidth) / 2;
-                    win.Top = wa.Top + (wa.Height - win.ActualHeight) / 2;
-                }
-            }
-            catch { }
+            ScreenCenter.Apply(win, owner != null && owner.IsVisible ? owner : null);
             ok?.Focus();
         };
 

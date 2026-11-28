@@ -28,24 +28,7 @@ public partial class UpdateProgressWindow : Window
         {
             if (e.Key == Key.Escape) RequestCancel();
         };
-        Loaded += (_, _) => PlaceOnOwner(owner);
-    }
-
-    private void PlaceOnOwner(Window owner)
-    {
-        try
-        {
-            if (owner != null && owner.IsVisible)
-            {
-                Left = owner.Left + owner.Width / 2 - ActualWidth / 2;
-                Top = owner.Top + owner.Height / 2 - ActualHeight / 2;
-                return;
-            }
-            var wa = SystemParameters.WorkArea;
-            Left = wa.Left + (wa.Width - ActualWidth) / 2;
-            Top = wa.Top + (wa.Height - ActualHeight) / 2;
-        }
-        catch { }
+        Loaded += (_, _) => ScreenCenter.Apply(this, owner);
     }
 
     private void RequestCancel()

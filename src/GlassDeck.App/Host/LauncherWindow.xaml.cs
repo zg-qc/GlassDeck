@@ -2816,7 +2816,8 @@ public partial class LauncherWindow : Window
         var miRefresh = new MenuItem { Header = "重新识别桌面应用" };
         miRefresh.Click += (_, _) => { _onRefresh?.Invoke(); ClosePanel(); };
         var miUpdate = new MenuItem { Header = "检查更新" };
-        miUpdate.Click += (_, _) => { ClosePanel(); _onCheckUpdate?.Invoke(); };
+        // 检查更新不关主界面：弹窗浮在上面，面板保持原样（用户要看着面板等结果）
+        miUpdate.Click += (_, _) => { _onCheckUpdate?.Invoke(); };
         var miSettings = new MenuItem { Header = "设置" };
         // 设置窗独立浮在上面，不关主界面（用户要能同时看着面板调外观）
         miSettings.Click += (_, _) => { _onSettings?.Invoke(); };
