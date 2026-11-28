@@ -2,7 +2,9 @@
 
   <PropertyGroup>
     <OutputType>WinExe</OutputType>
-    <TargetFramework>net8.0-windows</TargetFramework>
+    <!-- 更新器刻意跑在 .NET Framework 4.8 上：Win10 1903+/Win11 系统自带，
+         这样即使机器上没有 .NET 8 运行时（或运行时损坏），更新器仍能起来做修复/回滚。 -->
+    <TargetFramework>net48</TargetFramework>
     <Nullable>disable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <LangVersion>latest</LangVersion>
@@ -15,6 +17,13 @@
     <Product>GlassDeck</Product>
     <Company>GlassDeck</Company>
     <SatelliteResourceLanguages>zh-Hans;en</SatelliteResourceLanguages>
+    <GenerateAssemblyInfo>true</GenerateAssemblyInfo>
+    <AutoGenerateBindingRedirects>true</AutoGenerateBindingRedirects>
   </PropertyGroup>
+
+  <ItemGroup>
+    <!-- 不引用任何 nuget 运行时依赖：更新器必须是单文件，能被单独复制到 update\run 里启动 -->
+    <PackageReference Include="Microsoft.NETFramework.ReferenceAssemblies" Version="1.0.3" PrivateAssets="all" />
+  </ItemGroup>
 
 </Project>

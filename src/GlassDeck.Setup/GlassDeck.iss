@@ -72,13 +72,67 @@ Name: "{autodesktop}\GlassDeck"; Filename: "{app}\GlassDeck.exe"; Tasks: desktop
 Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "GlassDeck"; ValueData: """{app}\GlassDeck.exe"" --startup"; Flags: uninsdeletevalue; Tasks: autostart
 
 [Run]
-Filename: "{app}\GlassDeck.exe"; Description: "立即启动 GlassDeck"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\GlassDeck.exe"; Description: "立即启动 GlassDeck"; Flags: nowait postinstall skipifsilent; Check: HasDotnetDesktop8
 
 [UninstallRun]
 Filename: "taskkill.exe"; Parameters: "/IM GlassDeck.exe /F"; Flags: runhidden; RunOnceId: "KillDeck"
 
 [Code]
-{ 自包含包不依赖 .NET 运行时，所以不做运行时检查 }
+const
+  RuntimeUrl = 'https://aka.ms/dotnet/8.0/windowsdesktop-runtime-win-x64.exe';
+
+{ 判断某个 shared\Microsoft.WindowsDesktop.App 目录下有没有 8.x 版本目录 }
+function HasDesktopRuntimeIn(BaseDir: String): Boolean;
+var
+  Rec: TFindRec;
+begin
+  Result := False;
+  if BaseDir = '' then Exit;
+  if FindFirst(AddBackslash(BaseDir) + '8.*', Rec) then
+  begin
+    try
+      while True do
+      begin
+        if (Rec.Attributes and FILE_ATTRIBUTE_DIRECTORY) <> 0 then
+        begin
+          Result := True;
+          Break;
+        end;
+        if not FindNext(Rec) then Break;
+      end;
+    finally
+      FindClose(Rec);
+    end;
+  end;
+end;
+
+{ 检测 .NET 8 桌面运行时：优先注册的标准位置，其次 DOTNET_ROOT（便携/自定义安装） }
+function HasDotnetDesktop8(): Boolean;
+begin
+  Result :=
+       HasDesktopRuntimeIn(ExpandConstant('{commonpf64}\dotnet\shared\Microsoft.WindowsDesktop.App'))
+    or HasDesktopRuntimeIn(ExpandConstant('{commonpf}\dotnet\shared\Microsoft.WindowsDesktop.App'))
+    or HasDesktopRuntimeIn(ExpandConstant('{localappdata}\Microsoft\dotnet\shared\Microsoft.WindowsDesktop.App'))
+    or HasDesktopRuntimeIn(ExpandConstant('{%DOTNET_ROOT}\shared\Microsoft.WindowsDesktop.App'));
+end;
+
+{ 缺运行时：先讲清楚“装完还得装一次运行时”，并直接给下载页 }
+function InitializeSetup(): Boolean;
+var
+  ErrorCode: Integer;
+  Msg: String;
+begin
+  Result := True;
+  if HasDotnetDesktop8() then Exit;
+
+  Msg := '没有检测到 .NET 8 桌面运行时（x64）。' + #13#10 + #13#10 +
+         'GlassDeck 采用“框架依赖”发布，体积只有几 MB，但需要这台电脑装有 .NET 8 桌面运行时才能启动。' + #13#10 + #13#10 +
+         '安装包会照常把程序装好（不会失败），装完运行时就能用，配置不会丢。' + #13#10 + #13#10 +
+         '要现在打开下载页吗？约 55MB，装完回来自动生效。';
+  if MsgBox(Msg, mbConfirmation, MB_YESNO) = IDYES then
+    ShellExec('open', RuntimeUrl, '', '', SW_SHOWNORMAL, ewNoWait, ErrorCode);
+end;
+
 
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 var

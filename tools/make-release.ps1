@@ -1,8 +1,11 @@
 ﻿# GlassDeck 发版脚本
 # 用法：pwsh -File tools\make-release.ps1 -Version 1.0.2
-#       -FrameworkDependent  出小包（需要用户自己装 .NET 8 桌面运行时）
+#       默认框架依赖（小包，约 6MB；需要 .NET 8 桌面运行时，安装器会检测并引导）
+#       -SelfContained        出自包含包（约 62MB，免运行时，老用户/离线分发用）
 #       -SkipInno             跳过安装包
-# 产物：dist\app\（程序目录，含 GlassDeck.Updater.exe）
+#       -OldZip <path>        上一个版本的 zip；结构大变（如自包含→框架依赖）时用它生成 remove.txt，
+#                             让老版本更新时把多余的运行时文件删掉，安装目录不会越更越大
+# 产物：dist\app\（程序目录，含 GlassDeck.Updater.exe —— 更新器跑在 .NET Framework 4.8 上）
 #       dist\GlassDeck-x.y.z.zip   更新载荷
 #       dist\update.json           更新清单（urls + sha256 + 逐文件哈希）
 #       dist\SHA256SUMS.txt
@@ -13,8 +16,9 @@ param(
     [string]$Repo = "zg-qc/GlassDeck",
     [string]$Tag = "",
     [string[]]$MirrorUrls = @(),
-    [switch]$FrameworkDependent,
+    [switch]$SelfContained,
     [switch]$SkipInno,
+    [string]$OldZip = "",
     [string]$Notes = "",
     [string]$Dotnet = "D:\GlassDeck\.tools\dotnet8\dotnet.exe"
 )
@@ -30,20 +34,20 @@ if (-not (Test-Path $Dotnet)) { $Dotnet = "dotnet" }
 if ([string]::IsNullOrWhiteSpace($Tag)) { $Tag = "v$Version" }
 if ([string]::IsNullOrWhiteSpace($Notes)) { $Notes = "GlassDeck $Version" }
 
-$selfContained = if ($FrameworkDependent) { "false" } else { "true" }
+$scMode = if ($SelfContained) { "true" } else { "false" }
 
 Write-Host "== 1/7 清理 dist\app ==" -ForegroundColor Cyan
 if (Test-Path $appDir) { Remove-Item $appDir -Recurse -Force }
 New-Item -ItemType Directory -Force -Path $appDir | Out-Null
 
-Write-Host "== 2/7 发布主程序（$Version，self-contained=$selfContained） ==" -ForegroundColor Cyan
-& $Dotnet publish $appProj -c Release -r win-x64 --self-contained $selfContained `
+Write-Host "== 2/7 发布主程序（$Version，self-contained=$scMode） ==" -ForegroundColor Cyan
+& $Dotnet publish $appProj -c Release -r win-x64 --self-contained $scMode `
     -p:PublishSingleFile=false -p:Version=$Version -p:AssemblyVersion="$Version.0" `
     -p:DebugType=none -o $appDir
 if ($LASTEXITCODE -ne 0) { throw "主程序 publish 失败" }
 
-Write-Host "== 3/7 发布更新器到同一目录 ==" -ForegroundColor Cyan
-& $Dotnet publish $updProj -c Release -r win-x64 --self-contained $selfContained `
+Write-Host "== 3/7 发布更新器到同一目录（.NET Framework 4.8，与主程序运行时解耦） ==" -ForegroundColor Cyan
+& $Dotnet publish $updProj -c Release `
     -p:PublishSingleFile=false -p:Version=$Version -p:AssemblyVersion="$Version.0" `
     -p:DebugType=none -o $appDir
 if ($LASTEXITCODE -ne 0) { throw "更新器 publish 失败" }
@@ -61,6 +65,10 @@ GlassDeck $Version
 - 升级：程序里点「检查更新」，或直接解压新包覆盖本目录
 - 配置与图标缓存不在程序目录，覆盖安装不会丢
 
+系统要求：
+  Windows 10 1903 / Windows 11（x64）+ .NET 8 桌面运行时
+  运行时下载（装完即可运行）：https://aka.ms/dotnet/8.0/windowsdesktop-runtime-win-x64.exe
+
 命令行参数：
   --startup    以开机自启模式启动
   --panel      启动后直接打开应用面板
@@ -71,9 +79,35 @@ GlassDeck $Version
     Set-Content (Join-Path $dist "LICENSE.txt") -Encoding UTF8
 
 Write-Host "== 5/7 打更新包 zip ==" -ForegroundColor Cyan
+$packDir = Join-Path $root "cache\pack"
+if (Test-Path $packDir) { Remove-Item $packDir -Recurse -Force }
+New-Item -ItemType Directory -Force $packDir | Out-Null
+Copy-Item (Join-Path $appDir "*") $packDir -Recurse -Force
+
+# 结构变化（自包含 → 框架依赖）时，把旧包里有、新包里没有的文件写进 remove.txt，
+# 更新器会先备份再删除它们，回滚时还能原样还原。
+if (-not [string]::IsNullOrWhiteSpace($OldZip)) {
+    if (Test-Path $OldZip) {
+        $oldDir = Join-Path $root "cache\oldzip"
+        if (Test-Path $oldDir) { Remove-Item $oldDir -Recurse -Force }
+        Expand-Archive -Path $OldZip -DestinationPath $oldDir -Force
+        $oldRel = Get-ChildItem $oldDir -File -Recurse | ForEach-Object { $_.FullName.Substring($oldDir.Length + 1) }
+        $newRel = Get-ChildItem $appDir -File -Recurse | ForEach-Object { $_.FullName.Substring($appDir.Length + 1) }
+        $dead = @($oldRel | Where-Object { $newRel -notcontains $_ })
+        if ($dead.Count -gt 0) {
+            $dead | Set-Content (Join-Path $packDir "remove.txt") -Encoding UTF8
+            Write-Host ("结构变化：旧包里 {0} 个文件在新包里不存在，已写入 remove.txt（更新时先备份再删）" -f $dead.Count) -ForegroundColor Yellow
+        }
+        Remove-Item $oldDir -Recurse -Force
+    } else {
+        Write-Host "旧包不存在，跳过 remove.txt：$OldZip" -ForegroundColor Yellow
+    }
+}
+
 $zip = Join-Path $dist "GlassDeck-$Version.zip"
 if (Test-Path $zip) { Remove-Item $zip -Force }
-Compress-Archive -Path (Join-Path $appDir "*") -DestinationPath $zip -CompressionLevel Optimal
+Compress-Archive -Path (Join-Path $packDir "*") -DestinationPath $zip -CompressionLevel Optimal
+Remove-Item $packDir -Recurse -Force
 
 Write-Host "== 6/7 计算 sha256 与逐文件哈希 ==" -ForegroundColor Cyan
 $hash = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLowerInvariant()

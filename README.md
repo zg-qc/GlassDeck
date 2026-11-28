@@ -5,8 +5,12 @@ WPF / .NET 8，主程序 + 独立更新器。
 
 ## 下载
 
-到 [Releases](https://github.com/zg-qc/GlassDeck/releases/latest) 下载最新的 `GlassDeck-x.y.z.zip`，
-解压到任意目录（别放 C 盘根目录），双击 `GlassDeck.exe` 即可。自包含包，不需要另外装 .NET 运行时。
+到 [Releases](https://github.com/zg-qc/GlassDeck/releases/latest) 下载最新的 `GlassDeck-Setup-x.y.z.exe`
+双击安装（推荐），或者下 `GlassDeck-x.y.z.zip` 解压到任意目录（别放 C 盘根目录）后双击 `GlassDeck.exe`。
+
+程序是框架依赖包（几 MB）：需要 **Windows 10 1903 / 11（x64）+ .NET 8 桌面运行时**
+（[下载](https://aka.ms/dotnet/8.0/windowsdesktop-runtime-win-x64.exe)）。安装包会自动检测，缺了会提示并打开下载页；
+装好运行时再启动程序即可，配置不会丢。
 
 ## 升级
 
@@ -25,16 +29,23 @@ dotnet build src\GlassDeck.App\GlassDeck.App.csproj -c Release
 dotnet build src\GlassDeck.Updater\GlassDeck.Updater.csproj -c Release
 ```
 
-发版（自包含打包 + 生成 update.json + sha256）：
+发版（默认框架依赖小包 + 生成 update.json + sha256；`-SelfContained` 改出自包含大包）：
 
 ```powershell
 pwsh -File tools\make-release.ps1 -Version 1.1.0
 ```
 
+安装目录结构大变（例如自包含 → 框架依赖）时，带上一个旧包，脚本会生成 `remove.txt`，
+更新器按它先备份再删掉旧包多余的文件，安装目录不会越更越大：
+
+```powershell
+pwsh -File tools\make-release.ps1 -Version 1.0.4 -OldZip dist\GlassDeck-1.0.3.zip
+```
+
 ## 结构
 
 - `src\GlassDeck.App` 主程序（Dock / 面板 / 设置 / 托盘 / 更新检查）
-- `src\GlassDeck.Updater` 独立更新器（等退出 → 备份 → 覆盖 → 失败回滚）
+- `src\GlassDeck.Updater` 独立更新器（.NET Framework 4.8，等退出 → 备份 → 覆盖 → 删旧文件 → 失败回滚）
 - `src\GlassDeck.Setup` Inno Setup 安装脚本（可选）
 - `tools\make-release.ps1` 发版脚本
 - `data\AppGroups.tsv` 应用分组规则

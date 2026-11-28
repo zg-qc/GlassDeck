@@ -1,7 +1,6 @@
 using System.Diagnostics;
 using System.IO;
 using System.Text;
-using System.Text.Json;
 
 namespace GlassDeck.Updater;
 
@@ -48,7 +47,7 @@ internal static class Program
             var plan = Remember("backup");
             WriteJournal("apply", plan);
             _appTouched = true;
-            Apply();
+            Apply(plan);
             WriteJournal("done", plan);
 
             WriteResult(true, $"已更新到 {_to}（原版本 {_from}）。", "");
@@ -140,7 +139,11 @@ internal static class Program
             if (!proc.WaitForExit(45000))
             {
                 Log("主程序 45 秒未退出，尝试结束它");
+#if NETFRAMEWORK
+                try { proc.Kill(); proc.WaitForExit(5000); } catch { }
+#else
                 try { proc.Kill(true); proc.WaitForExit(5000); } catch { }
+#endif
             }
         }
         catch (ArgumentException) { /* 已经退出了 */ }
@@ -162,7 +165,7 @@ internal static class Program
             {
                 foreach (var src in files)
                 {
-                    var dst = Path.Combine(_appDir, Path.GetRelativePath(_stageDir, src));
+                    var dst = Path.Combine(_appDir, Rel(_stageDir, src));
                     var dir = Path.GetDirectoryName(dst) ?? _appDir;
 
                     if (File.Exists(dst))
@@ -205,7 +208,25 @@ internal static class Program
     {
         public List<string> BackedUp { get; } = new();
         public List<string> Created { get; } = new();
+        public List<string> Removed { get; } = new();
         public int Total { get; set; }
+    }
+
+    /// <summary>更新包里可选的“要删掉的旧文件”清单（从自包含包迁移到框架依赖包时用）</summary>
+    private static List<string> ReadRemovals()
+    {
+        var list = new List<string>();
+        var file = Path.Combine(_stageDir, "remove.txt");
+        if (!File.Exists(file)) return list;
+        foreach (var line in File.ReadAllLines(file, Encoding.UTF8))
+        {
+            var trimmed = line.Trim().Replace('/', Path.DirectorySeparatorChar);
+            if (trimmed.Length == 0) continue;
+            if (trimmed.Contains("..")) continue;                 // 不许穿越
+            if (trimmed == "remove.txt") continue;
+            list.Add(trimmed);
+        }
+        return list;
     }
 
     private static IEnumerable<string> StageFiles()
@@ -214,9 +235,20 @@ internal static class Program
         foreach (var f in Directory.GetFiles(_stageDir, "*", SearchOption.AllDirectories))
         {
             var name = Path.GetFileName(f);
-            if (name == "ready.json" || name == "update.json") continue;   // 清单/标记文件不装进程序目录
+            // 清单/标记/删除列表不装进程序目录
+            if (name == "ready.json" || name == "update.json" || name == "remove.txt") continue;
             yield return f;
         }
+    }
+
+    /// <summary>net48 没有 Path.GetRelativePath，这里自己算（更新器要能跑在 .NET Framework 上）</summary>
+    private static string Rel(string baseDir, string fullPath)
+    {
+        var prefix = baseDir.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)
+                     + Path.DirectorySeparatorChar;
+        if (fullPath.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
+            return fullPath.Substring(prefix.Length);
+        return Path.GetFileName(fullPath);
     }
 
     /// <summary>先记下"哪些会被覆盖、哪些是新增"，并把会被覆盖的文件备份出来</summary>
@@ -231,7 +263,7 @@ internal static class Program
 
         foreach (var src in files)
         {
-            var rel = Path.GetRelativePath(_stageDir, src);
+            var rel = Rel(_stageDir, src);
             var dst = Path.Combine(_appDir, rel);
             if (File.Exists(dst))
             {
@@ -246,19 +278,40 @@ internal static class Program
             }
         }
 
+        // 更新包里点名要删掉的旧文件（自包含包 → 框架依赖包这种结构变化时用）：
+        // 先备份再删，回滚时连同 BackedUp 一起还原，所以删掉的也是可恢复的。
+        foreach (var rel in ReadRemovals())
+        {
+            var dst = Path.Combine(_appDir, rel);
+            if (!File.Exists(dst)) continue;
+            if (plan.BackedUp.Contains(rel)) continue;
+            var bak = Path.Combine(BackupDir, rel);
+            Directory.CreateDirectory(Path.GetDirectoryName(bak) ?? BackupDir);
+            File.Copy(dst, bak, true);
+            plan.BackedUp.Add(rel);
+            plan.Removed.Add(rel);
+        }
+
         WriteJournal(journalState, plan);
-        Log($"备份 {plan.BackedUp.Count} 个、新增 {plan.Created.Count} 个，共 {plan.Total} 个文件");
+        Log($"备份 {plan.BackedUp.Count} 个、新增 {plan.Created.Count} 个、删除旧文件 {plan.Removed.Count} 个，共 {plan.Total} 个文件");
         return plan;
     }
 
-    private static void Apply()
+    private static void Apply(Plan plan)
     {
         foreach (var src in StageFiles())
         {
-            var rel = Path.GetRelativePath(_stageDir, src);
+            var rel = Rel(_stageDir, src);
             var dst = Path.Combine(_appDir, rel);
             Directory.CreateDirectory(Path.GetDirectoryName(dst) ?? _appDir);
             File.Copy(src, dst, true);
+        }
+
+        foreach (var rel in plan.Removed)
+        {
+            var dst = Path.Combine(_appDir, rel);
+            try { if (File.Exists(dst)) File.Delete(dst); }
+            catch (Exception ex) { Log("删除旧文件失败（不影响使用）：" + rel + " " + ex.Message); }
         }
 
         if (!File.Exists(Path.Combine(_appDir, "GlassDeck.exe")))
@@ -335,22 +388,61 @@ internal static class Program
     }
 
     // ---------------- journal / result / 日志 ----------------
+    // 更新器刻意不引用 System.Text.Json：它必须是一个能单独复制出去运行的小 exe，
+    // 所以这里手写/手读自己的 JSON（格式固定，主程序仍用标准 JSON 解析）。
+
+    private static string J(string s)
+    {
+        if (s == null) return "\"\"";
+        var sb = new StringBuilder(s.Length + 2);
+        sb.Append('"');
+        foreach (var ch in s)
+        {
+            switch (ch)
+            {
+                case '"': sb.Append("\\\""); break;
+                case '\\': sb.Append("\\\\"); break;
+                case '\n': sb.Append("\\n"); break;
+                case '\r': sb.Append("\\r"); break;
+                case '\t': sb.Append("\\t"); break;
+                default:
+                    if (ch < ' ') sb.Append("\\u").Append(((int)ch).ToString("x4"));
+                    else sb.Append(ch);
+                    break;
+            }
+        }
+        return sb.Append('"').ToString();
+    }
+
+    private static string JList(List<string> items)
+    {
+        if (items.Count == 0) return "[]";
+        var sb = new StringBuilder("[");
+        for (var i = 0; i < items.Count; i++)
+        {
+            if (i > 0) sb.Append(',');
+            sb.Append('\n').Append("    ").Append(J(items[i]));
+        }
+        return sb.Append('\n').Append("  ]").ToString();
+    }
 
     private static void WriteJournal(string state, Plan plan)
     {
         try
         {
             Directory.CreateDirectory(Path.GetDirectoryName(JournalPath) ?? _dataDir);
-            File.WriteAllText(JournalPath, JsonSerializer.Serialize(new
-            {
-                state,
-                version = _to,
-                from = _from,
-                total = plan.Total,
-                backedUp = plan.BackedUp,
-                created = plan.Created,
-                at = DateTime.Now.ToString("s")
-            }, new JsonSerializerOptions { WriteIndented = true }), new UTF8Encoding(false));
+            var sb = new StringBuilder();
+            sb.Append("{\n");
+            sb.Append("  \"state\": ").Append(J(state)).Append(",\n");
+            sb.Append("  \"version\": ").Append(J(_to)).Append(",\n");
+            sb.Append("  \"from\": ").Append(J(_from)).Append(",\n");
+            sb.Append("  \"total\": ").Append(plan.Total).Append(",\n");
+            sb.Append("  \"backedUp\": ").Append(JList(plan.BackedUp)).Append(",\n");
+            sb.Append("  \"created\": ").Append(JList(plan.Created)).Append(",\n");
+            sb.Append("  \"removed\": ").Append(JList(plan.Removed)).Append(",\n");
+            sb.Append("  \"at\": ").Append(J(DateTime.Now.ToString("s"))).Append('\n');
+            sb.Append('}').Append('\n');
+            File.WriteAllText(JournalPath, sb.ToString(), new UTF8Encoding(false));
         }
         catch (Exception ex) { Log("写 journal 失败：" + ex.Message); }
     }
@@ -360,14 +452,12 @@ internal static class Program
         try
         {
             if (!File.Exists(JournalPath)) return null;
-            using var doc = JsonDocument.Parse(File.ReadAllText(JournalPath, Encoding.UTF8));
-            var root = doc.RootElement;
+            var text = File.ReadAllText(JournalPath, Encoding.UTF8);
             var plan = new Plan();
-            if (root.TryGetProperty("total", out var t) && t.TryGetInt32(out var total)) plan.Total = total;
-            if (root.TryGetProperty("backedUp", out var b) && b.ValueKind == JsonValueKind.Array)
-                foreach (var e in b.EnumerateArray()) plan.BackedUp.Add(e.GetString() ?? "");
-            if (root.TryGetProperty("created", out var c) && c.ValueKind == JsonValueKind.Array)
-                foreach (var e in c.EnumerateArray()) plan.Created.Add(e.GetString() ?? "");
+            plan.Total = ReadInt(text, "total");
+            plan.BackedUp.AddRange(ReadList(text, "backedUp"));
+            plan.Created.AddRange(ReadList(text, "created"));
+            plan.Removed.AddRange(ReadList(text, "removed"));
             return plan;
         }
         catch (Exception ex)
@@ -377,20 +467,84 @@ internal static class Program
         }
     }
 
+    private static int ReadInt(string json, string name)
+    {
+        var key = "\"" + name + "\"";
+        var i = json.IndexOf(key, StringComparison.Ordinal);
+        if (i < 0) return 0;
+        i = json.IndexOf(':', i + key.Length);
+        if (i < 0) return 0;
+        i++;
+        while (i < json.Length && char.IsWhiteSpace(json[i])) i++;
+        var start = i;
+        while (i < json.Length && (char.IsDigit(json[i]) || json[i] == '-')) i++;
+        return start == i ? 0 : int.Parse(json.Substring(start, i - start));
+    }
+
+    private static List<string> ReadList(string json, string name)
+    {
+        var items = new List<string>();
+        var key = "\"" + name + "\"";
+        var i = json.IndexOf(key, StringComparison.Ordinal);
+        if (i < 0) return items;
+        i = json.IndexOf('[', i + key.Length);
+        if (i < 0) return items;
+
+        i++;
+        while (i < json.Length)
+        {
+            while (i < json.Length && (char.IsWhiteSpace(json[i]) || json[i] == ',')) i++;
+            if (i >= json.Length || json[i] == ']') break;
+            if (json[i] != '"') break;
+
+            i++;
+            var sb = new StringBuilder();
+            while (i < json.Length && json[i] != '"')
+            {
+                var ch = json[i];
+                if (ch == '\\' && i + 1 < json.Length)
+                {
+                    i++;
+                    var esc = json[i];
+                    switch (esc)
+                    {
+                        case 'n': sb.Append('\n'); break;
+                        case 'r': sb.Append('\r'); break;
+                        case 't': sb.Append('\t'); break;
+                        case 'u':
+                            if (i + 4 < json.Length)
+                            {
+                                sb.Append((char)Convert.ToInt32(json.Substring(i + 1, 4), 16));
+                                i += 4;
+                            }
+                            break;
+                        default: sb.Append(esc); break;   // \" \\ \/ 等
+                    }
+                }
+                else sb.Append(ch);
+                i++;
+            }
+            i++;   // 跳过结束引号
+            items.Add(sb.ToString());
+        }
+        return items;
+    }
+
     private static void WriteResult(bool success, string message, string hint)
     {
         try
         {
             Directory.CreateDirectory(Path.GetDirectoryName(ResultPath) ?? _dataDir);
-            File.WriteAllText(ResultPath, JsonSerializer.Serialize(new
-            {
-                state = success ? "success" : "failed",
-                from = _from,
-                to = _to,
-                message,
-                hint,
-                at = DateTime.Now.ToString("s")
-            }, new JsonSerializerOptions { WriteIndented = true }), new UTF8Encoding(false));
+            var sb = new StringBuilder();
+            sb.Append("{\n");
+            sb.Append("  \"state\": ").Append(J(success ? "success" : "failed")).Append(",\n");
+            sb.Append("  \"from\": ").Append(J(_from)).Append(",\n");
+            sb.Append("  \"to\": ").Append(J(_to)).Append(",\n");
+            sb.Append("  \"message\": ").Append(J(message)).Append(",\n");
+            sb.Append("  \"hint\": ").Append(J(hint)).Append(",\n");
+            sb.Append("  \"at\": ").Append(J(DateTime.Now.ToString("s"))).Append('\n');
+            sb.Append('}').Append('\n');
+            File.WriteAllText(ResultPath, sb.ToString(), new UTF8Encoding(false));
         }
         catch (Exception ex) { Log("写结果失败：" + ex.Message); }
     }
