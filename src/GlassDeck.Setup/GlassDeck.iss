@@ -1,8 +1,10 @@
 ; GlassDeck 安装包脚本（Inno Setup 6）
-; 构建：iscc GlassDeck.iss
-; 输入：..\..\dist\app\（由 tools\make-release.ps1 发布生成）
+; 构建：iscc /DAppVersion=1.0.2 GlassDeck.iss
+; 输入：..\..\dist\app\（由 tools\make-release.ps1 生成，含 GlassDeck.Updater.exe）
 
-#define AppVersion "1.0.1"
+#ifndef AppVersion
+  #define AppVersion "1.0.0"
+#endif
 #define AppName "GlassDeck"
 
 [Setup]
@@ -74,39 +76,29 @@ Filename: "{app}\GlassDeck.exe"; Description: "立即启动 GlassDeck"; Flags: n
 Filename: "taskkill.exe"; Parameters: "/IM GlassDeck.exe /F"; Flags: runhidden; RunOnceId: "KillDeck"
 
 [Code]
-function DotnetDesktopRuntimePresent(): Boolean;
-begin
-  { 只做粗检：Program Files\dotnet\shared\Microsoft.WindowsDesktop.App 存在即视为有桌面运行时 }
-  Result := DirExists(ExpandConstant('{pf}\dotnet\shared\Microsoft.WindowsDesktop.App'));
-end;
-
-function InitializeSetup(): Boolean;
-begin
-  Result := True;
-  if not DotnetDesktopRuntimePresent() then
-  begin
-    if MsgBox('没有检测到 .NET 8/9 桌面运行时。'#13#10 +
-              '可以继续安装，但程序可能无法启动；也可以改用"自带运行时"的便携包。'#13#10#13#10 +
-              '仍要继续吗？', mbConfirmation, MB_YESNO) = IDNO then
-      Result := False;
-  end;
-end;
+{ 自包含包不依赖 .NET 运行时，所以不做运行时检查 }
 
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 var
-  ConfigDir: String;
+  DataDir: String;
+  LegacyDir: String;
   Keep: Integer;
 begin
   if CurUninstallStep = usPostUninstall then
   begin
-    ConfigDir := ExpandConstant('{localappdata}\GlassDeck');
-    if DirExists(ConfigDir) then
+    DataDir := 'D:\GlassDeck\userdata';                       { 默认数据目录在 D 盘 }
+    LegacyDir := ExpandConstant('{localappdata}\GlassDeck');  { 老版本/没 D 盘时的位置 }
+
+    if DirExists(DataDir) or DirExists(LegacyDir) then
     begin
-      Keep := MsgBox('是否同时删除配置、图标缓存与日志？'#13#10 +
-                     '（保留它们，下次重装可以直接沿用你的 Dock 布局）',
+      Keep := MsgBox('是否同时删除配置、图标缓存和日志？'#13#10 +
+                     '选“否”会保留它们，下次重装可以直接沿用现在的 Dock 布局和分组。',
                      mbConfirmation, MB_YESNO);
       if Keep = IDNO then
-        DelTree(ConfigDir, True, True, True);
+      begin
+        if DirExists(DataDir) then DelTree(DataDir, True, True, True);
+        if DirExists(LegacyDir) then DelTree(LegacyDir, True, True, True);
+      end;
     end;
   end;
 end;

@@ -89,8 +89,9 @@ public class PlacementSettings
 
 public class UpdateSettings
 {
-    /// <summary>更新源：本地目录 / UNC 路径 / HTTPS</summary>
-    public string Source { get; set; } = @"D:\GlassDeck\dist";
+    /// <summary>更新源：本地目录 / UNC 路径 / HTTPS。默认指向 GitHub Releases 的 latest 目录——
+    /// 只要每个 Release 都带一个叫 update.json 的资产，这个地址就永远指向最新清单。</summary>
+    public string Source { get; set; } = "https://github.com/zg-qc/GlassDeck/releases/latest/download";
     public bool AutoCheck { get; set; } = false;
 }
 

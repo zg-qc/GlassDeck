@@ -156,6 +156,16 @@ public static class ConfigStore
             s.Dock.OpacityPercent = 100;
             s.FormatVersion = 4;
         }
+        // v5：更新源默认值从本地 dist 目录改成 GitHub Releases，老配置里的旧默认值顺手换掉
+        if (s.FormatVersion < 5)
+        {
+            var src = (s.Update.Source ?? "").Trim().TrimEnd('\\', '/');
+            if (src.Length == 0 ||
+                string.Equals(src, @"D:\GlassDeck\dist", StringComparison.OrdinalIgnoreCase) ||
+                src.EndsWith(@"\GlassDeck\dist", StringComparison.OrdinalIgnoreCase))
+                s.Update.Source = new UpdateSettings().Source;
+            s.FormatVersion = 5;
+        }
     }
 
     public static void Log(string message)

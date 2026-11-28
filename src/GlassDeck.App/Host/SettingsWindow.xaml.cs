@@ -22,6 +22,7 @@ public partial class SettingsWindow : Window
     private readonly Action _onPanelChanged;
     private readonly Action _onCenterDock;
     private readonly Action _onCenterPanel;
+    private readonly Action _onCheckUpdate;
     private readonly DispatcherTimer _apply;
     private readonly System.Windows.Forms.Screen _screen;
     private bool _init;
@@ -29,7 +30,7 @@ public partial class SettingsWindow : Window
     private bool _hotkeyTab;
 
     public SettingsWindow(Settings cfg, Action onDockChanged, Action onDockTint, Action onPanelChanged,
-        Action onCenterDock, Action onCenterPanel, System.Windows.Forms.Screen screen)
+        Action onCenterDock, Action onCenterPanel, Action onCheckUpdate, System.Windows.Forms.Screen screen)
     {
         InitializeComponent();
         _cfg = cfg;
@@ -38,6 +39,7 @@ public partial class SettingsWindow : Window
         _onPanelChanged = onPanelChanged;
         _onCenterDock = onCenterDock;
         _onCenterPanel = onCenterPanel;
+        _onCheckUpdate = onCheckUpdate;
         _screen = screen;
 
         _apply = new DispatcherTimer(DispatcherPriority.Background) { Interval = TimeSpan.FromMilliseconds(180) };
@@ -93,6 +95,24 @@ public partial class SettingsWindow : Window
         ResetBtn.Click += (_, _) => ResetDefaults();
         CenterDockBtn.Click += (_, _) => { ConfigStore.Log("设置：底部栏居中"); _onCenterDock?.Invoke(); };
         CenterPanelBtn.Click += (_, _) => { ConfigStore.Log("设置：主界面居中"); _onCenterPanel?.Invoke(); };
+
+        // 更新：源地址手动改，失焦即落盘；自动检查开关即时保存
+        SourceBox.Text = cfg.Update.Source ?? "";
+        AutoCheckBox.IsChecked = cfg.Update.AutoCheck;
+        SourceBox.LostFocus += (_, _) =>
+        {
+            var v = (SourceBox.Text ?? "").Trim();
+            if (string.Equals(v, cfg.Update.Source ?? "", StringComparison.OrdinalIgnoreCase)) return;
+            cfg.Update.Source = v;
+            ConfigStore.Save(cfg);
+            ConfigStore.Log("设置：更新源改为 " + v);
+        };
+        AutoCheckBox.Click += (_, _) =>
+        {
+            cfg.Update.AutoCheck = AutoCheckBox.IsChecked == true;
+            ConfigStore.Save(cfg);
+        };
+        CheckBtn.Click += (_, _) => _onCheckUpdate?.Invoke();
         PreviewKeyDown += OnWindowKey;
 
         Loaded += (_, _) => PlaceOnScreen();
@@ -141,6 +161,7 @@ public partial class SettingsWindow : Window
         _hotkeyTab = hotkey;
         AppearancePanel.Visibility = hotkey ? Visibility.Collapsed : Visibility.Visible;
         HotkeyPanel.Visibility = hotkey ? Visibility.Visible : Visibility.Collapsed;
+        Hint.Visibility = hotkey ? Visibility.Collapsed : Visibility.Visible;
         PaintTab(TabAppearance, TabAppearanceText, !hotkey);
         PaintTab(TabHotkey, TabHotkeyText, hotkey);
         if (hotkey) HotkeyStatus.Text = Hotkeys.Apply(_cfg);

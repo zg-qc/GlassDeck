@@ -55,6 +55,12 @@ public sealed class TrayHost : IDisposable
         _dockItem.Text = visible ? "隐藏 Dock" : "显示 Dock";
     }
 
+    /// <summary>托盘气泡提示（不抢焦点，用完不弹窗）</summary>
+    public void Notify(string title, string text)
+    {
+        try { _icon.ShowBalloonTip(6000, title, text, ToolTipIcon.Info); } catch { }
+    }
+
     public void Dispose()
     {
         _icon.Visible = false;

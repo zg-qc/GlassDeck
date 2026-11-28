@@ -26,6 +26,12 @@ public partial class App : Application
         base.OnStartup(e);
 
         var startupMode = e.Args.Any(a => string.Equals(a, "--startup", StringComparison.OrdinalIgnoreCase));
+        _startupMode = startupMode;
+
+        // 调试/便携用：--update-source <目录或URL> 临时覆盖更新源，不写进配置
+        for (var i = 0; i < e.Args.Length - 1; i++)
+            if (string.Equals(e.Args[i], "--update-source", StringComparison.OrdinalIgnoreCase))
+                _updateSourceOverride = e.Args[i + 1];
 
         _mutex = new Mutex(true, @"Global\GlassDeck.SingleInstance", out var created);
         if (!created)
@@ -37,7 +43,7 @@ public partial class App : Application
 
         ConfigStore.EnsureFolders();
         Cfg = ConfigStore.Load();
-        ConfigStore.Log($"启动 v{Cfg.AppVersion} startup={startupMode}");
+        ConfigStore.Log($"启动 v{Core.UpdateService.CurrentVersion} startup={startupMode}");
 
         // 全局快捷键独立于窗口：Dock/面板都没开的时候也能用
         try { Hotkeys.Start(Cfg); }
@@ -54,6 +60,11 @@ public partial class App : Application
 
         _tray = new TrayHost(ToggleDock, RefreshApps, OpenSettings, CheckUpdate, ExitApp);
         ConfigStore.Log("托盘已创建");
+        if (!string.IsNullOrEmpty(_pendingUpdateTip))
+        {
+            _tray.Notify("已更新到 v" + UpdateService.CurrentVersion, _pendingUpdateTip);
+            _pendingUpdateTip = null;
+        }
 
         Dispatcher.InvokeAsync(async () =>
         {
@@ -61,6 +72,11 @@ public partial class App : Application
             {
                 if (startupMode) await StartupGate.WaitAsync(Cfg.Startup, CancellationToken.None);
                 EnsureApps();
+
+                // 上次更新没走完（更新器半途崩了）→ 先回滚，本进程不再起窗口
+                if (HandleUpdateStateOnStartup())
+                    return;
+
                 ConfigStore.Log("准备显示 Dock");
                 ShowDock();
                 ConfigStore.Log("Dock 已显示：" + (_dock != null));
@@ -71,6 +87,21 @@ public partial class App : Application
 
                 if (e.Args.Any(a => string.Equals(a, "--settings", StringComparison.OrdinalIgnoreCase)))
                     OpenSettings();
+
+                if (Cfg.Update.AutoCheck)
+                {                    // 不轮询：启动后只查一次，错开 15 秒避免和 Dock 首帧抢资源
+                    var once = new DispatcherTimer(DispatcherPriority.Background)
+                    {
+                        Interval = TimeSpan.FromSeconds(15)
+                    };
+                    once.Tick += async (_, _) =>
+                    {
+                        once.Stop();
+                        try { await UpdateFlowAsync(false); }
+                        catch (Exception ex) { ConfigStore.Log("自动检查更新失败：" + ex.Message); }
+                    };
+                    once.Start();
+                }
             }
             catch (Exception ex)
             {
@@ -310,6 +341,7 @@ public partial class App : Application
             () => _launcher?.ApplyTintFromConfig(),    // 主界面透明度 → 立即换遮罩
             () => _dock?.RecenterOnScreen(),           // 设置里的「底部栏居中」
             () => RecenterPanel(),                     // 设置里的「主界面居中」
+            CheckUpdate,                               // 设置里的「立即检查更新」
             screen);
         _settings.Closed += (_, _) => _settings = null;
         _settings.Show();
@@ -330,41 +362,150 @@ public partial class App : Application
         _launcher?.Recenter();
     }
 
+    private bool _updating;
+    private bool _startupMode;
+    private string _updateSourceOverride;
+    private string _pendingUpdateTip;
+
+    /// <summary>菜单 / 托盘 / 设置窗都走这里：检查 → 询问 → 下载 → 校验 → 交给更新器</summary>
     private void CheckUpdate()
     {
+        if (_updating) return;
+        _ = UpdateFlowAsync(true);
+    }
+
+    /// <summary>弹窗的父窗口：有面板用面板，否则用设置窗，再不行用 Dock</summary>
+    private Window DialogOwner()
+    {
+        if (_launcher != null && _launcher.IsVisible) return _launcher;
+        if (_settings != null && _settings.IsVisible) return _settings;
+        return _dock;
+    }
+
+    private async Task<bool> UpdateFlowAsync(bool manual)
+    {
+        if (_updating) return false;
+        _updating = true;
+        var owner = DialogOwner();
         try
         {
-            var source = Cfg.Update.Source;
-            var jsonPath = source.EndsWith(".json", StringComparison.OrdinalIgnoreCase)
-                ? source
-                : Path.Combine(source, "update.json");
+            var source = _updateSourceOverride ?? Cfg.Update.Source;
+            var check = await Task.Run(() => UpdateService.Check(source));
 
-            if (!File.Exists(jsonPath))
+            if (!check.Ok)
             {
-                GlassDialog.Info(null, "GlassDeck 更新",
-                    $"更新源里没有 update.json：\n{jsonPath}");
-                return;
+                ConfigStore.Log($"检查更新失败[{check.Kind}]：{check.Detail}");
+                if (manual) GlassDialog.Info(owner, "检查更新失败", check.UserText());
+                return false;
             }
 
-            using var doc = JsonDocument.Parse(File.ReadAllText(jsonPath));
-            var version = doc.RootElement.TryGetProperty("version", out var v) ? v.GetString() : null;
-            if (string.IsNullOrWhiteSpace(version))
+            if (!check.HasUpdate)
             {
-                GlassDialog.Info(null, "GlassDeck 更新", "update.json 缺少 version 字段。");
-                return;
+                if (manual) GlassDialog.Info(owner, "GlassDeck 更新", $"已是最新版本：{check.Current}。");
+                return true;
             }
 
-            var newer = string.CompareOrdinal(version, Cfg.AppVersion) > 0;
-            GlassDialog.Info(null, "GlassDeck 更新",
-                newer
-                    ? $"发现新版本 {version}（当前 {Cfg.AppVersion}）。\n更新器将在下一步交付。"
-                    : $"已是最新版本：{Cfg.AppVersion}。");
+            var m = check.Manifest;
+            var size = m.Size > 0 ? $"，约 {UpdateService.Mb(m.Size)}" : "";
+            var notes = string.IsNullOrWhiteSpace(m.Notes) ? "" : "\n\n更新内容：\n" + m.Notes.Trim();
+            var ask =
+                $"发现新版本 {m.Version}{size}（当前 {check.Current}）。{notes}\n\n" +
+                "更新时 GlassDeck 会短暂退出，更新器替换完文件会自动重新启动；配置、图标缓存和 Dock 布局都不受影响。";
+
+            if (!GlassDialog.Confirm(owner, "GlassDeck 更新", ask, "立即更新", "稍后"))
+                return false;
+            var win = new UpdateProgressWindow(owner, "正在下载更新",
+                $"GlassDeck {check.Current} → {m.Version}");
+            win.Show();
+
+            StageResult stage;
+            try
+            {
+                UpdateService.Preflight(m);      // 先查权限/空间/更新器，别下完才报错
+                stage = await Task.Run(() =>
+                {
+                    var zip = UpdateService.Download(m, win.Report, win.Token);
+                    win.SetStatus("下载完成，正在解压…");
+                    return UpdateService.Stage(m, zip, win.Report);
+                }, win.Token);
+            }
+            catch (OperationCanceledException)
+            {
+                win.Finish();
+                ConfigStore.Log("用户取消更新下载");
+                return false;
+            }
+            catch (UpdateException ex)
+            {
+                win.Finish();
+                ConfigStore.Log($"更新失败[{ex.Kind}]：{ex.Message}");
+                GlassDialog.Info(owner, "更新失败", ex.UserText());
+                return false;
+            }
+            catch (Exception ex)
+            {
+                win.Finish();
+                ConfigStore.Log("更新异常：" + ex);
+                GlassDialog.Info(owner, "更新失败",
+                    "更新过程中出现意外错误：\n" + ex.Message +
+                    "\n\n需要你做的：重新打开 GlassDeck 后再点一次“检查更新”；仍然失败就用 Releases 页的安装包覆盖安装，配置不会丢。");
+                return false;
+            }
+
+            win.ShowApplying();
+            try
+            {
+                var relaunch = _launcher != null ? "--panel" : (_startupMode ? "--startup" : "");
+                UpdateService.LaunchUpdater(stage, relaunch);
+            }
+            catch (UpdateException ex)
+            {
+                win.Finish();
+                GlassDialog.Info(owner, "更新失败", ex.UserText());
+                return false;
+            }
+
+            ConfigStore.Log($"更新器已启动（{stage.Version}），主程序退出");
+            await Task.Delay(400);
+            ExitForUpdate();
+            return true;
         }
-        catch (Exception ex)
+        finally
         {
-            ConfigStore.Log("检查更新失败：" + ex.Message);
-            GlassDialog.Info(null, "GlassDeck 更新", "检查更新失败：" + ex.Message);
+            _updating = false;
         }
+    }
+
+    /// <summary>更新前退出：先落盘再关窗口，让更新器能拿到文件锁</summary>
+    private void ExitForUpdate()
+    {
+        try { ConfigStore.Save(Cfg); } catch { }
+        try { _settings?.Close(); } catch { }
+        try { _tray?.Dispose(); } catch { }
+        Shutdown();
+    }
+
+    /// <summary>启动时处理上次更新的结果；发现"替换做到一半"就先回滚。返回 true 表示本进程要退出。</summary>
+    private bool HandleUpdateStateOnStartup()
+    {
+        UpdateService.CleanupCache();
+
+        if (UpdateService.HasUnfinishedUpdate())
+        {
+            ConfigStore.Log("检测到上次更新没有完成，转入修复流程");
+            try { UpdateService.LaunchRepair(); } catch (Exception ex) { ConfigStore.Log("启动修复失败：" + ex.Message); }
+            Shutdown();
+            return true;
+        }
+
+        var msg = UpdateService.TakeLastResult(out var ok);
+        if (string.IsNullOrEmpty(msg)) return false;
+        ConfigStore.Log("上次更新结果：" + (ok ? "成功" : "失败"));
+        if (ok)
+            _pendingUpdateTip = msg;   // 成功只弹托盘气泡，不挡启动
+        else
+            GlassDialog.Info(null, "更新未成功", msg);   // 失败必须让人看见“需要你做的”
+        return false;
     }
 
     private static void ActivateExisting()
