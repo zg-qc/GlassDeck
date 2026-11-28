@@ -111,8 +111,11 @@ $sums | Set-Content (Join-Path $dist "SHA256SUMS.txt") -Encoding UTF8
 
 if (-not $SkipInno) {
     $iscc = @(
+        (Join-Path $root ".tools\inno\ISCC.exe"),
         "C:\Program Files (x86)\Inno Setup 6\ISCC.exe",
-        "C:\Program Files\Inno Setup 6\ISCC.exe"
+        "C:\Program Files\Inno Setup 6\ISCC.exe",
+        "C:\Program Files (x86)\Inno Setup 7\ISCC.exe",
+        "C:\Program Files\Inno Setup 7\ISCC.exe"
     ) | Where-Object { Test-Path $_ } | Select-Object -First 1
 
     if ($iscc) {

@@ -43,14 +43,16 @@ Name: "en"; MessagesFile: "compiler:Default.isl"
 
 [Messages]
 en.BeveledLabel=GlassDeck
-en.CreateDesktopIcon=创建桌面快捷方式
-en.AdditionalIcons=附加快捷方式：
 en.ReadyLabel1=准备开始安装。
 en.ReadyLabel2a=点击"安装"开始，或点击"取消"退出。
 en.WelcomeLabel1=欢迎安装 [name]
 en.WelcomeLabel2=这会把 [name] 装到你的电脑上。%n%n推荐按"下一步"，默认安装到当前用户目录，无需管理员权限。
 en.FinishedHeadingLabel=[name] 安装完成
 en.FinishedLabelNoIcons=[name] 已安装完成。
+
+[CustomMessages]
+CreateDesktopIcon=创建桌面快捷方式
+AdditionalIcons=附加快捷方式：
 
 [Tasks]
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"
@@ -86,6 +88,9 @@ var
 begin
   if CurUninstallStep = usPostUninstall then
   begin
+    { 静默卸载（/VERYSILENT）不弹窗，默认保留数据，避免卡住调用方 }
+    if WizardSilent then Exit;
+
     DataDir := 'D:\GlassDeck\userdata';                       { 默认数据目录在 D 盘 }
     LegacyDir := ExpandConstant('{localappdata}\GlassDeck');  { 老版本/没 D 盘时的位置 }
 
@@ -94,7 +99,7 @@ begin
       Keep := MsgBox('是否同时删除配置、图标缓存和日志？'#13#10 +
                      '选“否”会保留它们，下次重装可以直接沿用现在的 Dock 布局和分组。',
                      mbConfirmation, MB_YESNO);
-      if Keep = IDNO then
+      if Keep = IDYES then   { 选“是”才删除；选“否”保留 }
       begin
         if DirExists(DataDir) then DelTree(DataDir, True, True, True);
         if DirExists(LegacyDir) then DelTree(LegacyDir, True, True, True);
