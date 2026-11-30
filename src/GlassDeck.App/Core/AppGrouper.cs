@@ -298,6 +298,9 @@ public static class AppGrouper
     public static void MoveGroup(Settings cfg, string group, string before)
     {
         cfg.Groups ??= new List<string>();
+        // 拖到自己身上：保持原样（否则先删后找不到锚点，会被当成"挪到最后"）
+        if (before != null && string.Equals(before, group, StringComparison.OrdinalIgnoreCase)) return;
+
         var from = cfg.Groups.FindIndex(x => string.Equals(x, group, StringComparison.OrdinalIgnoreCase));
         if (from < 0) return;
         var name = cfg.Groups[from];

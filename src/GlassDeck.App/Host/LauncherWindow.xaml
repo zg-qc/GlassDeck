@@ -151,6 +151,8 @@
     <Canvas x:Name="MarqueeLayer" IsHitTestVisible="False">
       <Border x:Name="MarqueeBox" Visibility="Collapsed" Background="#248FE3FF"
               BorderBrush="#8FE3FF" BorderThickness="1" CornerRadius="3"/>
+      <!-- 拖动分组胶囊时显示的插入位置竖线 -->
+      <Border x:Name="GroupDropLine" Visibility="Collapsed" Width="2" Background="#8FE3FF" CornerRadius="1"/>
     </Canvas>
 
     <!-- 缩放手柄：窗口是无边框的，靠这个角手动改大小；双击恢复"按分辨率自动算" -->

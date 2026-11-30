@@ -255,6 +255,7 @@ public partial class LauncherWindow : Window
                 e.Handled = true;
                 return;
             }
+            if (DragBus.Group != null) { e.Effects = DragDropEffects.Move; e.Handled = true; return; }
             if (DragBus.All.Count == 0 && DragBus.Folder == null) return;
             e.Effects = DragDropEffects.Move;
             e.Handled = true;
@@ -267,10 +268,26 @@ public partial class LauncherWindow : Window
                 e.Handled = true;
                 return;
             }
+
+            // 拖动分组胶囊：整个面板里都能看清会插到哪一格（拖到胶囊行以外的空白处 = 放最后）
+            if (DragBus.Group != null)
+            {
+                e.Effects = DragDropEffects.Move;
+                e.Handled = true;
+                var inPanel = e.GetPosition(ChipPanel);
+                if (inPanel.Y < -8 || inPanel.Y > ChipPanel.ActualHeight + 8) { HideGroupDropLine(); return; }
+                var (chip, leftHalf) = ResolveDropAnchor(inPanel);
+                if (chip == null) HideGroupDropLine();
+                else if (ChipGroupOf(chip.Tag as string) == null) ShowGroupDropLineAtEnd();
+                else ShowGroupDropLine(chip, !leftHalf);
+                return;
+            }
+
             if (DragBus.All.Count == 0 && DragBus.Folder == null) return;
             e.Effects = DragDropEffects.Move;
             e.Handled = true;
         };
+        DragLeave += (_, _) => HideGroupDropLine();
         Drop += (_, e) =>
         {
             if (e.Data.GetDataPresent(DataFormats.FileDrop))
@@ -278,6 +295,14 @@ public partial class LauncherWindow : Window
                 e.Handled = true;
                 var files = (string[])e.Data.GetData(DataFormats.FileDrop);
                 ImportFiles(files, TargetGroupForCurrentView());
+                return;
+            }
+
+            // 拖的是分组胶囊：按落点算插入位置（最后那格右边、或胶囊行以下的空白都算末尾）
+            if (DragBus.Group != null)
+            {
+                e.Handled = true;
+                DropDraggingGroup(e.GetPosition(ChipPanel));
                 return;
             }
 
@@ -561,7 +586,19 @@ public partial class LauncherWindow : Window
                 if (isSystem && !movingGroup) { e.Effects = DragDropEffects.None; e.Handled = true; return; }
                 e.Effects = DragDropEffects.Move;
                 e.Handled = true;
+
+                // 拖动分组时给一条插入位置竖线：左半边=插到它前面，右半边=插到它后面
+                if (movingGroup)
+                {
+                    if (ChipGroupOf(key) == null) ShowGroupDropLineAtEnd();
+                    else
+                    {
+                        var leftHalf = e.GetPosition(chip).X < chip.ActualWidth / 2;
+                        ShowGroupDropLine(chip, !leftHalf);
+                    }
+                }
             };
+            chip.DragLeave += (_, _) => HideGroupDropLine();
             chip.Drop += (_, e) =>
             {
                 if (e.Data.GetDataPresent(DataFormats.FileDrop))
@@ -579,17 +616,10 @@ public partial class LauncherWindow : Window
                 // 文件夹只在它自己那个分组里生效：拖整块文件夹压到别的分组胶囊上，什么也不做
                 if (DragBus.Folder != null) return;
 
-                // 案例一：拖的是另一个分组胶囊 → 调顺序
+                // 案例一：拖的是另一个分组胶囊 → 调顺序（位置按胶囊左/右半边算，落空处算末尾）
                 if (DragBus.Group != null)
                 {
-                    var moving = DragBus.Group;
-                    var before = isUngrouped || key == CatAll
-                        ? null
-                        : isSystem ? AppScanner.GroupSystem : key.Substring(2);
-                    AppGrouper.MoveGroup(_cfg, moving, before);
-                    ConfigStore.Save(_cfg);
-                    BuildChips();
-                    ApplyFilter();
+                    DropDraggingGroup(e.GetPosition(ChipPanel));
                     return;
                 }
 
@@ -626,6 +656,10 @@ public partial class LauncherWindow : Window
             miRight.Click += (_, _) => NudgeGroup(name, +1);
             menu.Items.Add(miLeft);
             menu.Items.Add(miRight);
+            menu.Items.Add(Sep());
+            var miNewGroup = new MenuItem { Header = "新建分组…" };
+            miNewGroup.Click += (_, _) => CreateNewGroup();
+            menu.Items.Add(miNewGroup);
             if (!isSystem)
             {
                 var miRename = new MenuItem { Header = "重命名分组" };
@@ -687,6 +721,119 @@ public partial class LauncherWindow : Window
         ApplyFilter();
     }
 
+    // ---------------- 分组胶囊拖动排序 ----------------
+
+    /// <summary>界面上分组胶囊的顺序（= cfg.Groups 去掉「未分组」），和 BuildChips 保持一致</summary>
+    private List<string> GroupOrderNames() =>
+        (_cfg.Groups ?? new List<string>())
+            .Where(g => !string.IsNullOrWhiteSpace(g))
+            .Where(g => !string.Equals(g, AppGrouper.Ungrouped, StringComparison.OrdinalIgnoreCase))
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToList();
+
+    /// <summary>胶囊的 key 换成组名；「全部」「未分组」返回 null（它们不做排序锚点）</summary>
+    private static string ChipGroupOf(string key)
+    {
+        if (string.IsNullOrEmpty(key) || key == CatAll) return null;
+        if (string.Equals(key, CatSystem, StringComparison.OrdinalIgnoreCase)) return AppScanner.GroupSystem;
+        if (!key.StartsWith("g:", StringComparison.Ordinal)) return null;
+        var name = key.Substring(2);
+        return string.Equals(name, AppGrouper.Ungrouped, StringComparison.OrdinalIgnoreCase) ? null : name;
+    }
+
+    /// <summary>
+    /// 拖动分组时，落在某个胶囊上要插到谁前面。
+    /// leftHalf=false（右半边）= 插到它的下一个位置，最后一格的右半边 → null（放到最后）。
+    /// </summary>
+    private string BeforeGroupFor(string chipKey, bool leftHalf)
+    {
+        var target = ChipGroupOf(chipKey);
+        if (target == null) return null;                 // 「全部」「未分组」→ 一律放到最后
+
+        var names = GroupOrderNames();
+        var idx = names.FindIndex(x => string.Equals(x, target, StringComparison.OrdinalIgnoreCase));
+        if (idx < 0) return null;
+        if (leftHalf) return target;
+
+        for (var i = idx + 1; i < names.Count; i++)
+        {
+            if (string.Equals(names[i], DragBus.Group, StringComparison.OrdinalIgnoreCase)) continue;
+            return names[i];
+        }
+        return null;                                     // 后面没有别的组 → 末尾
+    }
+
+    /// <summary>按鼠标位置找插入锚点：返回要插在它前面的那个胶囊 + 是否落在左半边</summary>
+    private (FrameworkElement Chip, bool LeftHalf) ResolveDropAnchor(Point pInPanel)
+    {
+        FrameworkElement last = null;
+        foreach (var child in ChipPanel.Children.OfType<FrameworkElement>())
+        {
+            var tl = child.TranslatePoint(new Point(0, 0), ChipPanel);
+            var w = child.ActualWidth;
+            var h = child.ActualHeight;
+            last = child;
+
+            if (pInPanel.Y < tl.Y) return (child, true);          // 在这一行上方 → 插到它前面
+            if (pInPanel.Y > tl.Y + h) continue;                  // 在这一行下方 → 看下一行
+
+            // 同一行：左半边插它前面，右半边看下一格（最后一格的右半边 → 末尾）
+            if (pInPanel.X < tl.X + w / 2) return (child, true);
+            if (pInPanel.X <= tl.X + w) return (child, false);
+        }
+        return (last, false);                                     // 全在左边/下面 → 放到最后
+    }
+
+    private void ShowGroupDropLine(FrameworkElement chip, bool rightSide)
+    {
+        try
+        {
+            var p = chip.TranslatePoint(new Point(rightSide ? chip.ActualWidth : 0, 0), this);
+            Canvas.SetLeft(GroupDropLine, p.X + (rightSide ? 5 : -5));
+            Canvas.SetTop(GroupDropLine, p.Y + 2);
+            GroupDropLine.Height = Math.Max(14, chip.ActualHeight - 4);
+            GroupDropLine.Visibility = Visibility.Visible;
+        }
+        catch
+        {
+            GroupDropLine.Visibility = Visibility.Collapsed;
+        }
+    }
+
+    private void HideGroupDropLine() => GroupDropLine.Visibility = Visibility.Collapsed;
+
+    /// <summary>插入位置在最后一个胶囊之后（拖到空白区 / 「全部」上时用）</summary>
+    private void ShowGroupDropLineAtEnd()
+    {
+        var last = ChipPanel.Children.OfType<FrameworkElement>().LastOrDefault();
+        if (last != null) ShowGroupDropLine(last, true);
+        else HideGroupDropLine();
+    }
+
+    /// <summary>按鼠标位置把正在拖的分组落位；返回 true 表示确实处理了这次拖放</summary>
+    private bool DropDraggingGroup(Point pInPanel)
+    {
+        HideGroupDropLine();
+        var moving = DragBus.Group;
+        if (string.IsNullOrWhiteSpace(moving)) return false;
+
+        var (chip, leftHalf) = ResolveDropAnchor(pInPanel);
+        string before = null;
+        if (chip?.Tag is string key) before = BeforeGroupFor(key, leftHalf);
+
+        // 落在自己身上：顺序不动
+        if (before != null && string.Equals(before, moving, StringComparison.OrdinalIgnoreCase)) return true;
+
+        var oldIndex = GroupOrderNames().FindIndex(x => string.Equals(x, moving, StringComparison.OrdinalIgnoreCase));
+        AppGrouper.MoveGroup(_cfg, moving, before);
+        var newIndex = GroupOrderNames().FindIndex(x => string.Equals(x, moving, StringComparison.OrdinalIgnoreCase));
+        ConfigStore.Save(_cfg);
+        ConfigStore.Log($"分组排序：「{moving}」{oldIndex} → {newIndex}（插到「{before ?? "末尾"}」前面）");
+        BuildChips();
+        ApplyFilter();
+        return true;
+    }
+
     /// <summary>顶栏「固定主界面」按钮的外观跟着 Panel.Locked 走</summary>
     private void UpdatePinButton()
     {
@@ -723,6 +870,40 @@ public partial class LauncherWindow : Window
         ConfigStore.Log($"面板固定：{(_cfg.Panel.Locked ? "已固定" : "已解除")} Free={_cfg.Panel.Free} 位置={_cfg.Panel.X},{_cfg.Panel.Y}");
         UpdatePinButton();
         RenderPage();
+    }
+
+    /// <summary>新建一个空分组并切过去（右键分组胶囊 / 「⋯」菜单都走这里）</summary>
+    private void CreateNewGroup()
+    {
+        _dialogOpen = true;
+        var name = TextPrompt.Ask(this, "新建分组", "给分组起个名字（例如 游戏 / 办公 / 影音），建好后把应用拖到它上面即可归类");
+        _dialogOpen = false;
+        if (string.IsNullOrWhiteSpace(name)) return;
+
+        name = name.Trim();
+        if (string.Equals(name, AppScanner.GroupSystem, StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(name, AppGrouper.Ungrouped, StringComparison.OrdinalIgnoreCase))
+        {
+            _dialogOpen = true;
+            GlassDialog.Info(this, "这个名字不能用", "「系统工具」和「未分组」是内置分组，换一个名字吧。");
+            _dialogOpen = false;
+            return;
+        }
+        if ((_cfg.Groups ?? new List<string>()).Any(g => string.Equals(g, name, StringComparison.OrdinalIgnoreCase)))
+        {
+            _dialogOpen = true;
+            GlassDialog.Info(this, "已经有同名分组", $"「{name}」已经存在，换一个名字吧。");
+            _dialogOpen = false;
+            return;
+        }
+
+        AppGrouper.EnsureGroup(_cfg, name);     // 排在分组顺序表末尾
+        ConfigStore.Save(_cfg);
+        ConfigStore.Log($"新建分组：「{name}」");
+
+        _category = "g:" + name;
+        SplitApps();
+        ApplyFilter();
     }
 
     private void DeleteGroup(string name)
@@ -2942,15 +3123,7 @@ public partial class LauncherWindow : Window
         miNewGroup.Click += (_, _) =>
         {
             menu.IsOpen = false;
-            _dialogOpen = true;
-            var name = TextPrompt.Ask(this, "新建分组", "给分组起个名字（例如 游戏 / 办公 / 影音），建好后把应用拖到它上面即可归类");
-            _dialogOpen = false;
-            if (string.IsNullOrWhiteSpace(name)) return;
-            AppGrouper.EnsureGroup(_cfg, name);
-            ConfigStore.Save(_cfg);
-            _category = "g:" + name.Trim();
-            SplitApps();
-            ApplyFilter();
+            CreateNewGroup();
         };
         menu.Items.Add(miRefresh);
         menu.Items.Add(Sep());
