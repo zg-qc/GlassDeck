@@ -70,6 +70,121 @@ public partial class LauncherWindow : Window
     private bool _init = true;
     /// <summary>上一次生效的 DPI，用来过滤重复的 DpiChanged</summary>
     private DpiScale _lastDpi;
+    /// <summary>本屏分辨率对应的 UI 缩放系数（0.8～1.6），面板尺寸与图标像素都按它换算</summary>
+    private double _uiScale = 1.0;
+
+    // ---------------- 分辨率自适应 ----------------
+
+    private double MaxPanelWidth => Math.Max(820, ScreenWidthDip * 0.92);
+    private double MaxPanelHeight => Math.Max(520, ScreenHeightDip * 0.88);
+
+    /// <summary>面板所在那块屏的宽高，换算成 WPF 的 DIP（多屏分辨率不同时以目标屏为准）</summary>
+    private double ScreenWidthDip => ToDip(PickScreen()?.WorkingArea.Width, 1920);
+    private double ScreenHeightDip => ToDip(PickScreen()?.WorkingArea.Height, 1080);
+
+    private static double ToDip(int? physical, int fallbackPhysical)
+    {
+        var sysDipW = SystemParameters.WorkArea.Width;
+        var sysPhysW = System.Windows.Forms.Screen.PrimaryScreen?.WorkingArea.Width ?? 1920;
+        var dipPerPx = sysPhysW > 0 ? sysDipW / sysPhysW : 1.0;
+        return (physical ?? fallbackPhysical) * (dipPerPx <= 0 ? 1.0 : dipPerPx);
+    }
+
+    private static double Clamp(double v, double min, double max) => Math.Min(Math.Max(v, min), max);
+
+    /// <summary>自动尺寸：默认 1240×700 按分辨率系数放大/缩小，再夹到当前工作区的 92% / 88%</summary>
+    private void ApplyAdaptiveSize()
+    {
+        var baselineW = 1240.0;
+        var baselineH = 700.0;
+        var w = _cfg.Panel.AutoSize ? baselineW * _uiScale : _cfg.Panel.Width;
+        var h = _cfg.Panel.AutoSize ? baselineH * _uiScale : _cfg.Panel.Height;
+        Width = Clamp(w, 820, MaxPanelWidth);
+        Height = Clamp(h, 520, MaxPanelHeight);
+    }
+
+    /// <summary>滑块 40～72 是"基准值"，真实像素再按分辨率放大，避免 4K 屏上图标显小</summary>
+    private int UiIconPx => UiMetrics.Px(_cfg.Panel.IconPx, _uiScale, 28, 128);
+
+    /// <summary>恢复"跟随屏幕"的窗口尺寸（缩放手柄双击、或换屏后调用）</summary>
+    public void ResetPanelSizeAdaptive()
+    {
+        _uiScale = UiMetrics.ScaleFor(PickScreen());
+        _cfg.Panel.AutoSize = true;
+        ApplyAdaptiveSize();
+        ConfigStore.Save(_cfg);
+        SnapToCenter();
+        ComputePageSize();
+        RenderPage();
+    }
+
+    // ---------------- 右下角手动缩放 ----------------
+
+    private bool _resizing;
+    private int _resizeFromX, _resizeFromY;
+    private double _resizeBaseW, _resizeBaseH;
+
+    private void OnGripDown(object sender, MouseButtonEventArgs e)
+    {
+        if (e.ChangedButton != MouseButton.Left) return;
+        if (e.ClickCount == 2)
+        {
+            ResetPanelSizeAdaptive();
+            e.Handled = true;
+            return;
+        }
+        if (!Native.GetCursorPos(out var p)) return;
+        _resizeFromX = p.X;
+        _resizeFromY = p.Y;
+        _resizeBaseW = Width;
+        _resizeBaseH = Height;
+        _resizing = true;
+        ((UIElement)sender).CaptureMouse();
+        e.Handled = true;
+    }
+
+    private void OnGripMove(object sender, MouseEventArgs e)
+    {
+        if (!_resizing) return;
+        if (!Native.GetCursorPos(out var p)) return;
+        var dpi = VisualTreeHelper.GetDpi(this);
+        var w = _resizeBaseW + (p.X - _resizeFromX) / (dpi.DpiScaleX <= 0 ? 1 : dpi.DpiScaleX);
+        var h = _resizeBaseH + (p.Y - _resizeFromY) / (dpi.DpiScaleY <= 0 ? 1 : dpi.DpiScaleY);
+        var max = MaxSizeFromCurrentPosition(dpi);
+        Width = Clamp(w, 820, max.W);
+        Height = Clamp(h, 520, max.H);
+        e.Handled = true;
+    }
+
+    /// <summary>按窗口当前位置算还能长多大：右下角不能钻到任务栏/屏幕外面</summary>
+    private (double W, double H) MaxSizeFromCurrentPosition(DpiScale dpi)
+    {
+        var screen = PickScreen();
+        var maxW = MaxPanelWidth;
+        var maxH = MaxPanelHeight;
+        if (screen != null)
+        {
+            var topLeft = PointToScreen(new Point(0, 0));
+            var wa = screen.WorkingArea;
+            maxW = Math.Min(maxW, (wa.Right - topLeft.X - 8) / (dpi.DpiScaleX <= 0 ? 1 : dpi.DpiScaleX));
+            maxH = Math.Min(maxH, (wa.Bottom - topLeft.Y - 8) / (dpi.DpiScaleY <= 0 ? 1 : dpi.DpiScaleY));
+        }
+        return (Math.Max(820, maxW), Math.Max(520, maxH));
+    }
+
+    private void OnGripUp(object sender, MouseButtonEventArgs e)
+    {
+        if (!_resizing) return;
+        _resizing = false;
+        ((UIElement)sender).ReleaseMouseCapture();
+
+        // 手动调过就记住，下次打开按这个尺寸（AutoSize=false）
+        _cfg.Panel.AutoSize = false;
+        _cfg.Panel.Width = (int)Math.Round(Width);
+        _cfg.Panel.Height = (int)Math.Round(Height);
+        ConfigStore.Save(_cfg);
+        e.Handled = true;
+    }
 
     public LauncherWindow(Settings cfg, Action onRefresh, Action onSettings, Action onCheckUpdate, Action onDockChanged, bool keepOpen = false)
     {
@@ -84,8 +199,9 @@ public partial class LauncherWindow : Window
         // 面板不置顶：点别的程序时它就该被盖住（以前一直 Topmost，挡住别人窗口）
         Topmost = false;
 
-        Width = Math.Max(880, cfg.Panel.Width);
-        Height = Math.Max(560, cfg.Panel.Height);
+        // 按屏幕分辨率自适应：4K 屏放大、1366 屏收小；用户拖过右下角后以保存的尺寸为准
+        _uiScale = UiMetrics.ScaleFor(PickScreen());
+        ApplyAdaptiveSize();
 
         IconSlider.Value = cfg.Panel.IconPx;
         OpacitySlider.Value = cfg.Panel.OpacityPercent;
@@ -263,7 +379,7 @@ public partial class LauncherWindow : Window
         return null;       // 「全部」/「系统工具」→ 自动判定
     }
 
-    /// <summary>把拖进来的 .lnk/.url/.exe/.bat/.cmd 加进配置；group 非空则一并归类</summary>
+    /// <summary>把拖进来的桌面图标 / 任意文件 / 文件夹加进配置；group 非空则一并归类</summary>
     private void ImportFiles(string[] files, string group)
     {
         if (files == null || files.Length == 0) return;
@@ -299,7 +415,7 @@ public partial class LauncherWindow : Window
         {
             _dialogOpen = true;
             GlassDialog.Info(this, "这个拖不进来",
-                "只认 .lnk / .url / .exe / .bat / .cmd；文件夹和普通文件不算应用。");
+                "桌面上的文件、文件夹、快捷方式都可以拖进来；这里只挡了系统占位文件（desktop.ini、Thumbs.db、Office 临时文件）。");
             _dialogOpen = false;
             return;
         }
@@ -1138,8 +1254,9 @@ public partial class LauncherWindow : Window
         var availW = ItemsHost.ActualWidth > 0 ? ItemsHost.ActualWidth : Math.Max(200, Width - 60);
         var availH = ItemsHost.ActualHeight > 0 ? ItemsHost.ActualHeight : Math.Max(200, Height - 170);
 
-        _tileW = Math.Max(76, (int)Math.Round(_cfg.Panel.IconPx * 1.85)) + 8;
-        _tileH = _cfg.Panel.IconPx + 46;
+        var px = UiIconPx;
+        _tileW = Math.Max(76, (int)Math.Round(px * 1.85)) + 8;
+        _tileH = px + 46;
 
         ItemsHost.CellWidth = _tileW;      // 图标区按网格列堆叠，框占 3 列、N 行
         ItemsHost.CellHeight = _tileH;
@@ -1201,7 +1318,7 @@ public partial class LauncherWindow : Window
 
     private FrameworkElement MakeTile(AppEntry app)
     {
-        var px = _cfg.Panel.IconPx;
+        var px = UiIconPx;
 
         var image = new Image
         {
@@ -1787,7 +1904,7 @@ public partial class LauncherWindow : Window
     /// <summary>框里的图标：点一下启动、右键出单图标菜单、按住拖可以换顺序或拖出框</summary>
     private FrameworkElement MakeFolderMemberTile(AppEntry app, AppFolder folder)
     {
-        var px = _cfg.Panel.IconPx;
+        var px = UiIconPx;
         var icon = BuildIconVisual(app, px);
 
         var stack = new StackPanel { HorizontalAlignment = HorizontalAlignment.Center };
@@ -1918,7 +2035,7 @@ public partial class LauncherWindow : Window
     /// <summary>收起来的样子：一个小方块里塞 2×2 个小图标，点一下重新展开</summary>
     private FrameworkElement MakeFolderTile(AppFolder folder)
     {
-        var px = _cfg.Panel.IconPx;
+        var px = UiIconPx;
         var members = (folder.Members ?? new List<string>())
             .Select(id => _cfg.Apps.FirstOrDefault(a => string.Equals(a.Identity, id, StringComparison.OrdinalIgnoreCase)))
             .Where(a => a != null)

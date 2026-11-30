@@ -24,6 +24,8 @@ public partial class DockWindow : Window
 
     private readonly Settings _cfg;
     private readonly List<IconSlot> _slots = new();
+    /// <summary>本次排布实际用的格子边长（配置值 × 分辨率系数，再按可用宽度收敛）</summary>
+    private int _resolvedBox = 34;
     private DispatcherTimer _autoHideTimer;
     private bool _hidden;
     private bool _dropHandled;
@@ -136,7 +138,7 @@ public partial class DockWindow : Window
             }
             var g = ItemHost.TranslatePoint(new Point(0, 0), this);
             DropLine.Margin = new Thickness(x - g.X, 0, 0, 0);
-            DropLine.Height = Math.Max(24, _cfg.Dock.IconSize * 0.9);
+            DropLine.Height = Math.Max(24, _resolvedBox * 0.9);
             DropLine.Visibility = Visibility.Visible;
         }
         catch { DropLine.Visibility = Visibility.Collapsed; }
@@ -246,10 +248,13 @@ public partial class DockWindow : Window
     /// </summary>
     private int ResolveBox()
     {
-        var size = Math.Clamp(_cfg.Dock.IconSize, 26, 96);
         var screen = PickScreen();
+        // 分辨率自适应：34 是 1080p 的基准，4K 屏按系数放大、1366 屏收小；再夹到 26～160
+        var scale = UiMetrics.ScaleFor(screen);
+        var size = UiMetrics.Px(_cfg.Dock.IconSize, scale, 26, 160);
         var avail = (screen != null ? screen.WorkingArea.Width : 1920) * 0.9;
         while (size > 26 && EstimateWidth(size) > avail) size--;
+        _resolvedBox = size;
         return size;
     }
 
@@ -514,7 +519,7 @@ public partial class DockWindow : Window
         }
         var m = ItemHost.Margin;
         Width = contentW + m.Left + m.Right;
-        Height = Math.Max(maxH, _cfg.Dock.IconSize + 6) + m.Top + m.Bottom;
+        Height = Math.Max(maxH, _resolvedBox + 6) + m.Top + m.Bottom;
     }
 
     /// <summary>初值定位（DIP），真正的像素级对齐在 SnapToMonitor 里做</summary>
@@ -732,7 +737,7 @@ public partial class DockWindow : Window
     {
         if (_slots.Count == 0) return;
         var p = e.GetPosition(ItemHost);
-        var span = _cfg.Dock.IconSize * 2.4;
+        var span = _resolvedBox * 2.4;
         foreach (var slot in _slots)
         {
             var d = Math.Abs(p.X - slot.CenterX);

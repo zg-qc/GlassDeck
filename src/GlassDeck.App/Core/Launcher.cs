@@ -71,7 +71,21 @@ public static class Launcher
         try
         {
             var path = app.Path;
-            if (path.StartsWith("shell:AppsFolder", StringComparison.OrdinalIgnoreCase) || !System.IO.File.Exists(path)) return;
+            if (string.IsNullOrWhiteSpace(path)) return;
+            if (path.StartsWith("shell:AppsFolder", StringComparison.OrdinalIgnoreCase)) return;
+
+            // 文件夹：直接打开它本身；文件：打开所在目录并选中
+            if (Directory.Exists(path))
+            {
+                Process.Start(new ProcessStartInfo
+                {
+                    FileName = "explorer.exe",
+                    Arguments = $"\"{path}\"",
+                    UseShellExecute = true
+                });
+                return;
+            }
+            if (!File.Exists(path)) return;
             Process.Start(new ProcessStartInfo
             {
                 FileName = "explorer.exe",

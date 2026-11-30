@@ -55,17 +55,44 @@ public static class AppScanner
 
     // ---------------- 桌面 ----------------
 
-    private static readonly string[] DraggableExts = { ".lnk", ".url", ".exe", ".bat", ".cmd" };
+    private static readonly string[] AppExts = { ".lnk", ".url", ".exe", ".bat", ".cmd" };
 
-    /// <summary>能不能从桌面/资源管理器直接拖进来</summary>
+    private static readonly string[] JunkNames = { "desktop.ini", "thumbs.db", ".ds_store", ".tmp" };
+
+    /// <summary>桌面上的隐藏/系统文件、Office 临时文件、系统占位文件不进面板</summary>
+    private static bool IsJunkPath(string path)
+    {
+        try
+        {
+            var name = Path.GetFileName(path).ToLowerInvariant();
+            if (string.IsNullOrWhiteSpace(name)) return true;
+            foreach (var junk in JunkNames)
+            {
+                if (name == junk || name.EndsWith(junk, StringComparison.Ordinal)) return true;
+            }
+            if (name.StartsWith("~$")) return true;                 // Office 正在编辑留下的锁文件
+            if (name.EndsWith(".lnk", StringComparison.Ordinal) && name.Contains(" - 快捷方式")) return true;
+
+            if (Directory.Exists(path)) return false;               // 文件夹不看隐藏属性（用户可能故意隐藏桌面图标）
+            var attr = File.GetAttributes(path);
+            if ((attr & FileAttributes.System) != 0) return true;
+            if ((attr & FileAttributes.Hidden) != 0) return true;
+            return false;
+        }
+        catch
+        {
+            return true;
+        }
+    }
+
+    /// <summary>能不能从桌面/资源管理器拖进来：文件夹、任意文档都行，只挡系统垃圾文件</summary>
     public static bool IsDraggableFile(string path)
     {
         if (string.IsNullOrWhiteSpace(path)) return false;
         try
         {
-            if (Directory.Exists(path)) return false;
-            var ext = Path.GetExtension(path).ToLowerInvariant();
-            return DraggableExts.Contains(ext);
+            if (!File.Exists(path) && !Directory.Exists(path)) return false;
+            return !IsJunkPath(path);
         }
         catch
         {
@@ -73,20 +100,44 @@ public static class AppScanner
         }
     }
 
-    /// <summary>把一个 .lnk / .url / .exe / .bat / .cmd 变成一个面板条目（来源记成 desktop）</summary>
+    /// <summary>把一个桌面项（快捷方式 / 任意文件 / 文件夹）变成面板条目，来源记成 desktop</summary>
     public static AppEntry FromFile(string path)
     {
-        var name = Path.GetFileNameWithoutExtension(path);
-        var ext = Path.GetExtension(path).ToLowerInvariant();
+        var isDir = Directory.Exists(path);
+        var ext = isDir ? "" : Path.GetExtension(path).ToLowerInvariant();
+        var fullName = Path.GetFileName(path);
+
         AppEntry entry;
         if (ext == ".lnk")
         {
-            entry = ResolveShortcut(path, name);
+            var stem = Path.GetFileNameWithoutExtension(path);
+            entry = ResolveShortcut(path, stem);
             // .lnk 解析不出目标时 ResolveShortcut 会退回 lnk 本身，照样能打开
+        }
+        else if (ext == ".url")
+        {
+            entry = new AppEntry
+            {
+                Name = Path.GetFileNameWithoutExtension(path),
+                Path = path,
+                LaunchTarget = path,
+                Arguments = ""
+            };
+        }
+        else if (AppExts.Contains(ext))
+        {
+            entry = new AppEntry
+            {
+                Name = Path.GetFileNameWithoutExtension(path),
+                Path = path,
+                LaunchTarget = path,
+                Arguments = ""
+            };
         }
         else
         {
-            entry = new AppEntry { Name = name, Path = path, LaunchTarget = path, Arguments = "" };
+            // 文档 / 图片 / 压缩包 / 文件夹：保留完整名字，扩展名本身也是信息
+            entry = new AppEntry { Name = fullName, Path = path, LaunchTarget = path, Arguments = "" };
         }
         entry.Source = "desktop";
         entry.Group = GroupDesktop;
@@ -103,21 +154,43 @@ public static class AppScanner
                  })
         {
             if (!Directory.Exists(dir)) continue;
-            IEnumerable<string> files;
-            try { files = Directory.EnumerateFiles(dir); } catch { continue; }
+            IEnumerable<string> items;
+            try { items = Directory.EnumerateFileSystemEntries(dir); } catch { continue; }
 
-            foreach (var file in files)
+            foreach (var item in items)
             {
-                var ext = Path.GetExtension(file).ToLowerInvariant();
-                if (ext is not (".lnk" or ".url" or ".exe" or ".bat" or ".cmd")) continue;
+                if (IsJunkPath(item)) continue;
 
-                var name = Path.GetFileNameWithoutExtension(file);
-                if (string.IsNullOrWhiteSpace(name) || LooksLikeJunk(name)) continue;
-                if (!seen.Add(name)) continue;
+                var isDir = Directory.Exists(item);
+                var ext = isDir ? "" : Path.GetExtension(item).ToLowerInvariant();
+                var fullName = Path.GetFileName(item);
+                var stem = Path.GetFileNameWithoutExtension(item);
+                if (string.IsNullOrWhiteSpace(stem)) stem = fullName;      // .gitignore 这类点文件
+                if (string.IsNullOrWhiteSpace(fullName)) continue;
+                if (!Directory.Exists(item) && ext == ".lnk" && LooksLikeJunk(stem)) continue;
 
-                AppEntry entry = ext == ".lnk"
-                    ? ResolveShortcut(file, name)
-                    : new AppEntry { Name = name, Path = file, LaunchTarget = file };
+                // 同名不同扩展名的文件算两个东西，按完整路径去重；快捷方式另外按名字去重，避免和开始菜单重复
+                if (!seen.Add(item)) continue;
+
+                AppEntry entry;
+                if (ext == ".lnk")
+                {
+                    if (!seen.Add(stem)) continue;
+                    entry = ResolveShortcut(item, stem);
+                }
+                else if (ext == ".url" || AppExts.Contains(ext))
+                {
+                    entry = new AppEntry
+                    {
+                        Name = Path.GetFileNameWithoutExtension(item),
+                        Path = item,
+                        LaunchTarget = item
+                    };
+                }
+                else
+                {
+                    entry = new AppEntry { Name = fullName, Path = item, LaunchTarget = item };
+                }
 
                 entry.Group = GroupDesktop;
                 entry.Source = "desktop";

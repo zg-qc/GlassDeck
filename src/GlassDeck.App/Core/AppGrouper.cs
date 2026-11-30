@@ -89,6 +89,10 @@ public static class AppGrouper
         var byShortcut = ShortcutGroup(app);
         if (byShortcut != null) return byShortcut;
 
+        // 普通文件与文件夹按类型归档：文档 / 图片 / 音频 / 视频 / 压缩包 / 程序 / 文件夹
+        var byType = FileTypeGroup(app);
+        if (byType != null) return byType;
+
         // 名字、快捷方式文件名、目标 exe 名都参与匹配：
         // 桌面上很多 .lnk 名字被改过，但文件名/目标仍是原始程序名
         var rules = LoadRules();
@@ -135,6 +139,53 @@ public static class AppGrouper
 
             _shortcutCache[path] = (stamp, group);
             return group;
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    // 文件类型 → 分组。桌面上随便什么文件都能进面板，总得有个地方放
+    private static readonly Dictionary<string, string> ExtGroups = new(StringComparer.OrdinalIgnoreCase)
+    {
+        [".doc"] = "文档", [".docx"] = "文档", [".pdf"] = "文档", [".txt"] = "文档",
+        [".md"] = "文档", [".rtf"] = "文档", [".odt"] = "文档", [".wps"] = "文档",
+        [".xls"] = "文档", [".xlsx"] = "文档", [".csv"] = "文档", [".ppt"] = "文档",
+        [".pptx"] = "文档", [".epub"] = "文档", [".chm"] = "文档",
+
+        [".png"] = "图片", [".jpg"] = "图片", [".jpeg"] = "图片", [".gif"] = "图片",
+        [".bmp"] = "图片", [".webp"] = "图片", [".svg"] = "图片", [".ico"] = "图片",
+        [".tif"] = "图片", [".tiff"] = "图片", [".psd"] = "图片", [".heic"] = "图片",
+
+        [".mp3"] = "音频", [".wav"] = "音频", [".flac"] = "音频", [".aac"] = "音频",
+        [".m4a"] = "音频", [".ogg"] = "音频", [".wma"] = "音频",
+
+        [".mp4"] = "视频", [".mkv"] = "视频", [".avi"] = "视频", [".mov"] = "视频",
+        [".wmv"] = "视频", [".flv"] = "视频", [".webm"] = "视频", [".ts"] = "视频",
+
+        [".zip"] = "压缩包", [".rar"] = "压缩包", [".7z"] = "压缩包", [".tar"] = "压缩包",
+        [".gz"] = "压缩包", [".iso"] = "压缩包",
+
+        [".exe"] = "程序", [".msi"] = "程序", [".bat"] = "程序", [".cmd"] = "程序",
+        [".ps1"] = "程序", [".vbs"] = "程序", [".jar"] = "程序",
+        [".apk"] = "程序", [".appx"] = "程序", [".msix"] = "程序",
+    };
+
+    private static string FileTypeGroup(AppEntry app)
+    {
+        var path = app.Path;
+        if (string.IsNullOrWhiteSpace(path)) return null;
+        try
+        {
+            if (Directory.Exists(path)) return "文件夹";
+
+            var ext = Path.GetExtension(path).ToLowerInvariant();
+            // 快捷方式交给词库按名字归类，别被当成普通文件
+            if (ext is ".lnk" or ".url") return null;
+            if (!File.Exists(path)) return null;
+            if (ExtGroups.TryGetValue(ext, out var group)) return group;
+            return "其他文件";
         }
         catch
         {

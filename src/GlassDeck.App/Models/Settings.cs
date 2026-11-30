@@ -48,6 +48,8 @@ public class PanelSettings
     public int OpacityPercent { get; set; } = 28;
     public int Width { get; set; } = 1240;
     public int Height { get; set; } = 700;
+    /// <summary>窗口大小跟随屏幕分辨率自动算（用户拖动右下角改了大小后置 false，尺寸以 Width/Height 为准）</summary>
+    public bool AutoSize { get; set; } = true;
     /// <summary>用户拖动过面板后为 true，此时用 X / Y（物理像素）定位，否则默认居中于 Dock 所在屏</summary>
     public bool Free { get; set; }
     /// <summary>主界面位置固定：固定后拖不动窗口（仍可用「主界面居中」重新摆放）</summary>

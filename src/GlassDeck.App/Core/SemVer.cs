@@ -50,13 +50,13 @@ public static class SemVer
         return 0;
     }
 
-    /// <summary>1.0.0.0 → 1.0.0；保留最后一段非零值</summary>
+    /// <summary>1.0.0.0 → 1.0.0（最少保留三段，避免显示成"当前 1"）</summary>
     public static string Normalize(string text)
     {
         var p = Parse(text);
         if (p == null) return (text ?? "").Trim();
         var last = p.Length - 1;
-        while (last > 0 && p[last] == 0) last--;
+        while (last > 2 && p[last] == 0) last--;
         var sb = new System.Text.StringBuilder();
         for (var i = 0; i <= last; i++)
         {
