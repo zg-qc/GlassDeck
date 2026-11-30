@@ -42,7 +42,7 @@ dotnet build src\GlassDeck.Updater\GlassDeck.Updater.csproj -c Release
 发版（默认框架依赖小包 + 生成 update.json + sha256；`-SelfContained` 改出自包含大包）：
 
 ```powershell
-pwsh -File tools\make-release.ps1 -Version 1.1.0
+pwsh -File tools\make-release.ps1 -Version 1.0.6
 ```
 
 安装目录结构大变（例如自包含 → 框架依赖）时，带上一个旧包，脚本会生成 `remove.txt`，
