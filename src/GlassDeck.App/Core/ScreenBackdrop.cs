@@ -1,6 +1,8 @@
 using System.Windows;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
+using System.Windows.Threading;
+using GlassDeck.Host;
 
 namespace GlassDeck.Core;
 
@@ -82,5 +84,94 @@ public static class BackdropService
             Sy = sy
         };
         return _current;
+    }
+}
+
+/// <summary>
+/// 壁纸/主题变了以后重建整屏底图。静止快照的代价是"换了壁纸还显示旧壁纸"，
+/// 这里在系统广播外观变更时把我们的窗口先藏起来一帧、重截一次，再让各窗口换上新底图。
+/// </summary>
+public static class BackdropRefresh
+{
+    private static bool _busy;
+    private static DispatcherTimer _debounce;
+
+    /// <summary>防抖调度：换壁纸常常连着广播好几次</summary>
+    public static void Schedule()
+    {
+        var app = Application.Current;
+        if (app == null) return;
+        app.Dispatcher.Invoke(() =>
+        {
+            _debounce ??= new DispatcherTimer(DispatcherPriority.Background)
+            {
+                Interval = TimeSpan.FromMilliseconds(700)
+            };
+            _debounce.Stop();
+            _debounce.Tick -= OnTick;
+            _debounce.Tick += OnTick;
+            _debounce.Start();
+        });
+    }
+
+    private static void OnTick(object sender, EventArgs e)
+    {
+        _debounce?.Stop();
+        Rebuild();
+    }
+
+    private static void Rebuild()
+    {
+        if (_busy) return;
+        _busy = true;
+        try
+        {
+            var wins = new List<Window>();
+            var app = Application.Current;
+            if (app != null)
+                foreach (Window w in app.Windows)
+                    if (w.IsVisible) wins.Add(w);
+
+            var olds = wins.Select(w => w.Opacity).ToArray();
+            foreach (var w in wins) w.Opacity = 0;
+            Pump(60);                      // 让合成器真的把窗口摘掉一帧，否则会截到自己
+            var bd = BackdropService.Capture();
+            for (var i = 0; i < wins.Count; i++) wins[i].Opacity = olds[i];
+
+            foreach (var w in wins)
+            {
+                try
+                {
+                    switch (w)
+                    {
+                        case DockWindow d: d.ReloadBackdrop(bd); break;
+                        case LauncherWindow l: l.ReloadBackdrop(bd); break;
+                    }
+                }
+                catch (Exception ex) { ConfigStore.Log("换底图失败：" + ex.Message); }
+            }
+            ConfigStore.Log($"壁纸变化：底图已重建（{wins.Count} 个窗口）");
+        }
+        catch (Exception ex)
+        {
+            ConfigStore.Log("重建底图失败：" + ex.Message);
+        }
+        finally
+        {
+            _busy = false;
+        }
+    }
+
+    /// <summary>不卡 UI 的等待：转一会儿消息泵，让合成器把"窗口已隐藏"这一帧吃掉</summary>
+    private static void Pump(int ms)
+    {
+        var frame = new DispatcherFrame();
+        var t = new DispatcherTimer(DispatcherPriority.Background)
+        {
+            Interval = TimeSpan.FromMilliseconds(ms)
+        };
+        t.Tick += (_, _) => { t.Stop(); frame.Continue = false; };
+        t.Start();
+        Dispatcher.PushFrame(frame);
     }
 }

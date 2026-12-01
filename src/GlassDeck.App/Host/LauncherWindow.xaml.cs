@@ -527,12 +527,48 @@ public partial class LauncherWindow : Window
                 AddChip(CatSystem, AppScanner.GroupSystem, _systemApps.Count, "\uE7B8");
                 continue;
             }
-            var count = _groupOf.Values.Count(x => string.Equals(x, g, StringComparison.OrdinalIgnoreCase));
+            var count = CountVisibleInGroup(g);
             AddChip("g:" + g, g, count, "\uE8B7");
         }
 
-        var ungrouped = _groupOf.Values.Count(x => string.Equals(x, AppGrouper.Ungrouped, StringComparison.OrdinalIgnoreCase));
+        var ungrouped = CountVisibleInGroup(AppGrouper.Ungrouped);
         if (ungrouped > 0) AddChip("g:" + AppGrouper.Ungrouped, AppGrouper.Ungrouped, ungrouped, "\uE8EC");
+    }
+
+    /// <summary>
+    /// 某个分组视图里"点进去实际能看到几块"：成框的多个图标算一块，空框也算一块。
+    /// 胶囊上的数字必须走这里，才能和点进去数出来的一致（以前用的是原始成员数，比看到的偏大）。
+    /// </summary>
+    private int CountVisibleInGroup(string group)
+    {
+        var members = _allApps.Concat(_systemApps)
+            .Where(a => _groupOf.TryGetValue(a, out var gg) &&
+                        string.Equals(gg, group, StringComparison.OrdinalIgnoreCase))
+            .ToList();
+
+        var placed = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var n = 0;
+        foreach (var app in members)
+        {
+            var folder = PanelFolders.FolderOf(_cfg, app);
+            if (folder != null && FolderHasEnoughMembers(folder) &&
+                string.Equals(folder.Group, group, StringComparison.OrdinalIgnoreCase))
+            {
+                if (!placed.Add(folder.Id)) continue;   // 同一个框只算一块
+                n++;
+                continue;
+            }
+            n++;
+        }
+
+        // 手工建的空框在它自己的分组视图里也占一块
+        foreach (var f in _cfg.Folders ?? new List<AppFolder>())
+        {
+            if (!f.Manual || placed.Contains(f.Id)) continue;
+            if (f.Members != null && f.Members.Count >= 2) continue;
+            if (string.Equals(f.Group, group, StringComparison.OrdinalIgnoreCase)) n++;
+        }
+        return n;
     }
 
     private void AddChip(string key, string label, int count, string glyph)
@@ -993,8 +1029,12 @@ public partial class LauncherWindow : Window
         else if (_category.StartsWith("g:", StringComparison.Ordinal))
         {
             var g = _category.Substring(2);
-            baseList = _allApps.Where(a => _groupOf.TryGetValue(a, out var gg) &&
-                                           string.Equals(gg, g, StringComparison.OrdinalIgnoreCase)).ToList();
+            // 与胶囊上的数字口径保持一致：桌面图标 + 系统工具里被归到这一组的都算本组成员，
+            // 否则胶囊显示的数字会比点进去看到的图标多（系统工具里被归类的那些之前不显示）
+            baseList = _allApps.Concat(_systemApps)
+                .Where(a => _groupOf.TryGetValue(a, out var gg) &&
+                            string.Equals(gg, g, StringComparison.OrdinalIgnoreCase))
+                .ToList();
         }
         else baseList = _allApps;
 
@@ -2980,6 +3020,7 @@ public partial class LauncherWindow : Window
                     GlassImage.Background = bd != null
                         ? bd.BrushFor(r.Left, r.Top, r.Right - r.Left, r.Bottom - r.Top)
                         : new SolidColorBrush(Color.FromArgb(232, 14, 18, 23));
+                    ApplyTint();      // 新底图要按当前透明度重新算浓淡
                 }
                 else
                 {
@@ -3016,10 +3057,36 @@ public partial class LauncherWindow : Window
 
     private void ApplyTint()    {
         var p = Math.Clamp(_cfg.Panel.OpacityPercent, 10, 90);
-        // 百分比越大越透：10% → 很实的暗玻璃；90% → 几乎只剩模糊
-        var alpha = (byte)Math.Clamp(28 + 96 * (1 - p / 100.0), 22, 140);
-        Shade.Background = new SolidColorBrush(Color.FromArgb(alpha, 8, 11, 15));
+        // 百分比越大越透：10% → 很实的暗玻璃；90% → 几乎只剩模糊/桌面
+        var solid = 1 - p / 100.0;
+
+        // Glass 自己不能再压一层不透明的 #E612161B：那样滑杆拖到哪观感都一样，等于滑杆没用
+        Glass.Background = Brushes.Transparent;
+
+        Shade.Background = new SolidColorBrush(Color.FromArgb(
+            (byte)Math.Clamp(40 + 150 * solid, 26, 190), 8, 11, 15));
+
+        ApplyGlassImageOpacity(solid);
         Glass.BorderBrush = new SolidColorBrush(Color.FromArgb(80, 255, 255, 255));
+    }
+
+    /// <summary>快照底图跟着透明度一起淡；很透的时候干脆不画，直接透出真实桌面（不会看到上一张壁纸）</summary>
+    private void ApplyGlassImageOpacity(double solid)
+    {
+        if (GlassImage.Background == null) { GlassImage.Opacity = 1; return; }
+        if (_cfg.Panel.OpacityPercent >= 86) { GlassImage.Opacity = 0; return; }
+        GlassImage.Opacity = Math.Clamp(0.2 + 0.8 * solid, 0.12, 1);
+    }
+
+    /// <summary>壁纸变化后换上新底图（窗口已经在外面藏过一帧，这里只换 Brush）</summary>
+    public void ReloadBackdrop(ScreenBackdrop bd)
+    {
+        if (bd == null) return;
+        var hwnd = new WindowInteropHelper(this).Handle;
+        var r = default(Native.RECT);
+        if (hwnd == IntPtr.Zero || !Native.GetWindowRect(hwnd, out r)) return;
+        GlassImage.Background = bd.BrushFor(r.Left, r.Top, r.Right - r.Left, r.Bottom - r.Top);
+        ApplyTint();
     }
 
     /// <summary>给外部（脚本/测试）切换分类用</summary>

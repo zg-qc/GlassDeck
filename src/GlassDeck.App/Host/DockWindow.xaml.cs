@@ -604,7 +604,11 @@ public partial class DockWindow : Window
     {
         if (!string.Equals(_cfg.Dock.MaterialMode, "Snapshot", StringComparison.OrdinalIgnoreCase))
         {
-            GlassImage.Background = new SolidColorBrush(Color.FromArgb(180, 15, 19, 24));
+            // 非快照模式也走透明度：滑杆拖到底就是真透明，拖上去就慢慢变实
+            var v0 = Math.Clamp(_cfg.Dock.OpacityPercent, 0, 100) / 100.0;
+            GlassImage.Background = v0 <= 0.01
+                ? null
+                : new SolidColorBrush(Color.FromArgb((byte)Math.Clamp(40 + 200 * v0, 0, 255), 15, 19, 24));
             return;
         }
 
@@ -665,6 +669,24 @@ public partial class DockWindow : Window
                         Native.SWP_NOMOVE | Native.SWP_NOSIZE | Native.SWP_NOACTIVATE | Native.SWP_SHOWWINDOW);
             }
         }), DispatcherPriority.Background);
+    }
+
+    /// <summary>壁纸变化后换上新底图（窗口已经在外面藏过一帧，这里只换 Brush，不再截屏）</summary>
+    public void ReloadBackdrop(ScreenBackdrop bd)
+    {
+        if (bd == null) return;
+        if (!string.Equals(_cfg.Dock.MaterialMode, "Snapshot", StringComparison.OrdinalIgnoreCase)) return;
+        var vis = Math.Clamp(_cfg.Dock.OpacityPercent, 0, 100) / 100.0;
+        if (vis <= 0.01)
+        {
+            GlassImage.Background = null;
+            return;
+        }
+        var hwnd = new WindowInteropHelper(this).Handle;
+        var r = default(Native.RECT);
+        if (hwnd == IntPtr.Zero || !Native.GetWindowRect(hwnd, out r)) return;
+        GlassImage.Background = bd.BrushFor(r.Left, r.Top, r.Right - r.Left, r.Bottom - r.Top);
+        ApplyOpacity();
     }
 
     /// <summary>窗口矩形变了就重定向底图 Viewbox（拖动时每帧调）</summary>

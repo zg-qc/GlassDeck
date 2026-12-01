@@ -49,6 +49,18 @@ public partial class App : Application
         try { Hotkeys.Start(Cfg); }
         catch (Exception ex) { ConfigStore.Log("快捷键初始化失败：" + ex.Message); }
 
+        // 换壁纸 / 切主题：静态快照必须重建，否则 Dock 和面板上还挂着上一张壁纸
+        try
+        {
+            Microsoft.Win32.SystemEvents.UserPreferenceChanged += (_, args) =>
+            {
+                if (args.Category == Microsoft.Win32.UserPreferenceCategory.Desktop ||
+                    args.Category == Microsoft.Win32.UserPreferenceCategory.General)
+                    BackdropRefresh.Schedule();
+            };
+        }
+        catch (Exception ex) { ConfigStore.Log("订阅壁纸变化失败：" + ex.Message); }
+
         // UI 线程上的异常不要让窗口"悄悄消失"，至少留一条日志
         DispatcherUnhandledException += (_, ex) =>
         {
