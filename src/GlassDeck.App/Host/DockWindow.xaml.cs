@@ -1,4 +1,4 @@
-using System.Windows;
+﻿using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
 using System.Windows.Input;
@@ -27,6 +27,7 @@ public partial class DockWindow : Window
     /// <summary>本次排布实际用的格子边长（配置值 × 分辨率系数，再按可用宽度收敛）</summary>
     private int _resolvedBox = 34;
     private DispatcherTimer _autoHideTimer;
+    private DispatcherTimer _deskTimer;
     private bool _hidden;
     private bool _dropHandled;
     private bool _dragged;
@@ -446,7 +447,7 @@ public partial class DockWindow : Window
             DragBus.Begin(app, "dock");
             try
             {
-                DragDrop.DoDragDrop(container, DragBus.Build(), DragDropEffects.Move);
+                DragDrop.DoDragDrop(container, DragBus.Build(), DragDropEffects.Move | DragDropEffects.Copy);
             }
             finally
             {
@@ -488,13 +489,47 @@ public partial class DockWindow : Window
     }
 
     private void OnLoaded(object sender, RoutedEventArgs e)
-    {
-        ApplyPlacement();
+    {        ApplyPlacement();
         _hidden = false;
+
+        // 钉到所有虚拟桌面：能固定就固定，固定不了就每 800ms 跟一次当前桌面
+        var hwnd0 = new WindowInteropHelper(this).Handle;
+
+        // 不抢层级：点击底栏不会把它提到别的窗口前面，也不抢走焦点
+        try
+        {
+            var ex = Native.GetWindowLongPtr(hwnd0, Native.GWL_EXSTYLE).ToInt64();
+            Native.SetWindowLongPtr(hwnd0, Native.GWL_EXSTYLE, new IntPtr(ex | Native.WS_EX_NOACTIVATE));
+        }
+        catch { }
+
+        var pinned = VirtualDesktop.TryPinAllDesktops(hwnd0);
+        ConfigStore.Log(pinned
+            ? "虚拟桌面：底栏已固定到所有桌面"
+            : "虚拟桌面：内部接口不可用，改为跟随当前桌面（每 800ms）");
+        if (!pinned)
+        {
+            _deskTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(800) };
+            _deskTimer.Tick += (_, _) =>
+            {
+                if (VirtualDesktop.FollowCurrentDesktop(hwnd0))
+                {
+                    SnapToMonitor();
+                    ConfigStore.Log("虚拟桌面：底栏已搬到当前桌面");
+                }
+            };
+            _deskTimer.Start();
+        }
 
         StartAutoHideLoop();
         // 图标增减会让窗口变宽/变窄：尺寸一落地就按锚点重新居中，否则会从一边收缩
-        SizeChanged += (_, _) => { RecomputeCenters(); SnapToMonitor(); };
+        SizeChanged += (_, _) =>
+        {
+            RecomputeCenters();
+            SnapToMonitor();
+            // 尺寸变了要让 WPF 重画整层：部分机器上透明窗口重排后四角会残留一条白边
+            Host.InvalidateVisual();
+        };
         ItemHost.SizeChanged += (_, _) => RecomputeCenters();
         RecomputeCenters();
 
@@ -504,7 +539,28 @@ public partial class DockWindow : Window
             SnapToMonitor();
             RecomputeCenters();
             RefreshGlass();
+            SendBehindAll();
         }), DispatcherPriority.Loaded);
+    }
+
+    /// <summary>
+    /// 压到所有普通窗口之下、桌面之上：底栏不该盖住任何程序。
+    /// 直接把窗口设到底会掉到桌面窗口后面（看不见），所以把 Progman 再往下压一层保底。
+    /// </summary>
+    private void SendBehindAll()
+    {
+        try
+        {
+            var hwnd = new WindowInteropHelper(this).Handle;
+            if (hwnd == IntPtr.Zero || !IsVisible) return;
+            Native.SetWindowPos(hwnd, Native.HWND_BOTTOM, 0, 0, 0, 0,
+                Native.SWP_NOMOVE | Native.SWP_NOSIZE | Native.SWP_NOACTIVATE);
+            var progman = Native.FindWindow("Progman", null);
+            if (progman != IntPtr.Zero)
+                Native.SetWindowPos(progman, Native.HWND_BOTTOM, 0, 0, 0, 0,
+                    Native.SWP_NOMOVE | Native.SWP_NOSIZE | Native.SWP_NOACTIVATE);
+        }
+        catch { }
     }
 
     /// <summary>固定尺寸，避免 SizeToContent 在定位时反复改 ActualWidth</summary>
@@ -665,8 +721,11 @@ public partial class DockWindow : Window
                 if (Glass.BorderBrush == null) Glass.BorderBrush = oldBorder;
                 Host.Visibility = Visibility.Visible;
                 if (wasVisible)
+                {
                     Native.SetWindowPos(hwnd, Native.HWND_NOTOPMOST, 0, 0, 0, 0,
                         Native.SWP_NOMOVE | Native.SWP_NOSIZE | Native.SWP_NOACTIVATE | Native.SWP_SHOWWINDOW);
+                    SendBehindAll();      // 重新显形后排回所有窗口之下
+                }
             }
         }), DispatcherPriority.Background);
     }

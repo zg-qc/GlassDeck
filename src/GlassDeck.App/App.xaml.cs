@@ -61,11 +61,28 @@ public partial class App : Application
         }
         catch (Exception ex) { ConfigStore.Log("订阅壁纸变化失败：" + ex.Message); }
 
+        // 插拔显示器 / 改分辨率：桌面层按新工作区重建，否则盒子会跑到屏幕外
+        try
+        {
+            Microsoft.Win32.SystemEvents.DisplaySettingsChanged += (_, _) =>
+                Dispatcher.BeginInvoke(new Action(() => DesktopTakeover.OnDisplayChanged()));
+        }
+        catch (Exception ex) { ConfigStore.Log("订阅显示设置变化失败：" + ex.Message); }
+
         // UI 线程上的异常不要让窗口"悄悄消失"，至少留一条日志
         DispatcherUnhandledException += (_, ex) =>
         {
             ConfigStore.Log("UI 异常：" + ex.Exception);
+            // 接管桌面期间出异常，先把系统桌面还回去，避免用户对着空桌面
+            try { if (DesktopTakeover.IsActive) DesktopTakeover.Exit("UI 异常兜底"); } catch { }
             ex.Handled = true;
+        };
+
+        // 非 UI 线程的致命异常：进程要没了，尽最大努力恢复系统桌面
+        AppDomain.CurrentDomain.UnhandledException += (_, ex) =>
+        {
+            try { ConfigStore.Log("进程异常：" + ex.ExceptionObject); } catch { }
+            try { DesktopTakeover.Shutdown("进程异常兜底"); } catch { }
         };
 
         if (startupMode) StartupGate.LowerPriority();
@@ -89,6 +106,9 @@ public partial class App : Application
                 if (HandleUpdateStateOnStartup())
                     return;
 
+                // 上次桌面接管没正常退出（崩溃/强杀）：先把系统图标恢复出来
+                DesktopTakeover.RecoverIfCrashed();
+
                 ConfigStore.Log("准备显示 Dock");
                 ShowDock();
                 ConfigStore.Log("Dock 已显示：" + (_dock != null));
@@ -99,6 +119,17 @@ public partial class App : Application
 
                 if (e.Args.Any(a => string.Equals(a, "--settings", StringComparison.OrdinalIgnoreCase)))
                     OpenSettings();
+
+                // 上次退出时还开着桌面接管 → 自动接回来；也支持 --takeover 直接进接管
+                if (Cfg.Desktop.Enabled || e.Args.Any(a => string.Equals(a, "--takeover", StringComparison.OrdinalIgnoreCase)))
+                {
+                    var ok = DesktopTakeover.Enter();
+                    ConfigStore.Log("自动接管桌面：" + (ok ? "成功" : "失败（系统桌面未受影响）"));
+                }
+
+                // 诊断用自检：开一次接管、读状态、立刻恢复，全程不模拟鼠标键盘
+                if (e.Args.Any(a => string.Equals(a, "--selftest-desktop", StringComparison.OrdinalIgnoreCase)))
+                    _ = RunDesktopSelfTestAsync();
 
                 if (Cfg.Update.AutoCheck)
                 {                    // 不轮询：启动后只查一次，错开 15 秒避免和 Dock 首帧抢资源
@@ -294,7 +325,7 @@ public partial class App : Application
         }
     }
 
-    private void RefreshApps()
+    internal void RefreshApps()
     {
         if (_scanning) return;
         _scanning = true;
@@ -520,6 +551,67 @@ public partial class App : Application
         return false;
     }
 
+    /// <summary>
+    /// 诊断自检：进一次桌面接管，读窗口/盒子/图标状态，然后立刻恢复。
+    /// 全程不模拟鼠标键盘，只走程序自己的接口，结果写 selftest-desktop.log。
+    /// </summary>
+    private async Task RunDesktopSelfTestAsync()
+    {
+        var sb = new System.Text.StringBuilder();
+        try
+        {
+            sb.AppendLine("自检开始 " + DateTime.Now.ToString("s"));
+            var wasVisible = Hotkeys.DesktopIconsVisible();
+            sb.AppendLine("进入前 系统图标可见 = " + wasVisible);
+            sb.AppendLine("屏幕数 = " + System.Windows.Forms.Screen.AllScreens.Length);
+
+            var ok = DesktopTakeover.Enter();
+            sb.AppendLine("Enter = " + ok);
+
+            await Task.Delay(2500);
+            sb.AppendLine("接管中 系统图标可见 = " + Hotkeys.DesktopIconsVisible());
+            sb.AppendLine("主界面实例 = 1（接管不额外开窗口）");
+
+            // S2 自检：只构建原生菜单并数项数，不弹出来（不打扰当前鼠标位置）
+            try
+            {
+                var probe = ShellMenu.Probe(
+                    Path.Combine(AppContext.BaseDirectory, "GlassDeck.exe"),
+                    new List<ShellMenu.OwnItem>
+                    {
+                        new() { Text = "固定到 Dock" },
+                        new() { Text = "移入分组…" },
+                        new() { Separator = true },
+                        new() { Text = "从面板移除（不删文件）" }
+                    });
+                sb.AppendLine("原生右键菜单 = " + probe);
+            }
+            catch (Exception ex) { sb.AppendLine("原生右键菜单探测异常：" + ex.Message); }
+
+            DesktopTakeover.Exit("自检结束");
+            await Task.Delay(700);
+
+            // 用户本来就把桌面图标藏起来了：自检收尾时还回去，别把人家桌面翻出来
+            if (!wasVisible) Hotkeys.SetDesktopIconsVisible(false);
+
+            sb.AppendLine("退出后 系统图标可见 = " + Hotkeys.DesktopIconsVisible());
+            sb.AppendLine("退出后 Enabled = " + Cfg.Desktop.Enabled);
+            sb.AppendLine("干净：类桌面配置 = " + Cfg.Desktop.SortMode + "，图标大小 = " + Cfg.Desktop.IconPx);
+        }
+        catch (Exception ex)
+        {
+            sb.AppendLine("自检异常：" + ex);
+        }
+
+        try
+        {
+            File.WriteAllText(Path.Combine(ConfigStore.RootDir, "selftest-desktop.log"), sb.ToString());
+        }
+        catch { }
+
+        Shutdown();
+    }
+
     private static void ActivateExisting()
     {
         var hwnd = Native.FindWindow(null, "GlassDeck Dock");
@@ -530,6 +622,7 @@ public partial class App : Application
 
     private void ExitApp()
     {
+        DesktopTakeover.Shutdown("用户退出程序");
         _dock?.Close();
         _tray?.Dispose();
         Shutdown();
@@ -537,6 +630,8 @@ public partial class App : Application
 
     protected override void OnExit(ExitEventArgs e)
     {
+        // 桌面接管必须在这里收尾：不管从哪条路退出，系统桌面图标都要还回去
+        try { DesktopTakeover.Shutdown("程序退出"); } catch { }
         try
         {
             if (Cfg != null) ConfigStore.Save(Cfg);   // 退出前把 Dock 固定项/顺序落盘

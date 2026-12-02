@@ -4,6 +4,10 @@ src/**/obj/
 src/**/*.log
 dist/
 
+# 本机部署目录与快捷方式（由构建产物复制而来，不进仓库）
+app/
+GlassDeck.lnk
+
 # 本机工具链（本地 SDK，1GB 级别，不能进仓库）
 .tools/
 

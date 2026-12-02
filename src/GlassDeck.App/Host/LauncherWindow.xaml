@@ -64,7 +64,7 @@
         </Grid.RowDefinitions>
 
         <!-- 搜索行 -->
-        <Grid Grid.Row="0" Margin="0,0,0,10">
+        <Grid x:Name="TopRow" Grid.Row="0" Margin="0,0,0,10">
           <Grid.ColumnDefinitions>
             <ColumnDefinition Width="*"/>
             <ColumnDefinition Width="Auto"/>
@@ -118,7 +118,7 @@
         </Border>
 
         <!-- 底栏 -->
-        <Grid Grid.Row="3" Margin="0,8,0,0">
+        <Grid x:Name="BottomBar" Grid.Row="3" Margin="0,8,0,0">
           <Grid.ColumnDefinitions>
             <ColumnDefinition Width="Auto"/>
             <ColumnDefinition Width="*"/>
@@ -154,6 +154,28 @@
       <!-- 拖动分组胶囊时显示的插入位置竖线 -->
       <Border x:Name="GroupDropLine" Visibility="Collapsed" Width="2" Background="#8FE3FF" CornerRadius="1"/>
     </Canvas>
+
+    <!-- 空列表提示：搜索没结果 / 分组还没图标 -->
+    <StackPanel x:Name="EmptyHint" Visibility="Collapsed" IsHitTestVisible="False"
+                HorizontalAlignment="Center" VerticalAlignment="Center" Margin="0,0,0,20">
+      <TextBlock x:Name="EmptyHintTitle" FontSize="14" Foreground="#CFFFFFFF"
+                 HorizontalAlignment="Center"/>
+      <TextBlock x:Name="EmptyHintSub" FontSize="12" Foreground="#7FFFFFFF"
+                 Margin="0,7,0,0" HorizontalAlignment="Center" TextAlignment="Center"/>
+    </StackPanel>
+
+    <!-- 从桌面/资源管理器拖文件进来时的提示层（不挡命中测试） -->
+    <Border x:Name="DropHint" Visibility="Collapsed" IsHitTestVisible="False"
+            Margin="14" CornerRadius="14" Background="#38000000"
+            BorderBrush="#8FE3FF" BorderThickness="2">
+      <StackPanel VerticalAlignment="Center" HorizontalAlignment="Center">
+        <TextBlock Text="松开即可加入" FontSize="17" FontWeight="SemiBold"
+                   Foreground="#FFFFFFFF" HorizontalAlignment="Center"/>
+        <TextBlock x:Name="DropHintSub" Text="文件 / 文件夹 / 快捷方式"
+                   FontSize="12" Foreground="#CFFFFFFF" Margin="0,8,0,0"
+                   HorizontalAlignment="Center"/>
+      </StackPanel>
+    </Border>
 
     <!-- 缩放手柄：窗口是无边框的，靠这个角手动改大小；双击恢复"按分辨率自动算" -->
     <Grid x:Name="ResizeGrip" Width="26" Height="26" Margin="0,0,2,2"

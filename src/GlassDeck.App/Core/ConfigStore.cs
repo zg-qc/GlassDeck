@@ -146,6 +146,11 @@ public static class ConfigStore
         s.Placement ??= new PlacementSettings();
         s.Update ??= new UpdateSettings();
         s.Startup ??= new StartupSettings();
+        s.Desktop ??= new DesktopLayerSettings();
+        s.Desktop.Boxes ??= new Dictionary<string, DesktopBox>();
+        s.Desktop.Orders ??= new Dictionary<string, List<string>>();
+        if (string.IsNullOrWhiteSpace(s.Desktop.SortMode)) s.Desktop.SortMode = "name";
+        if (s.Desktop.IconPx < 32 || s.Desktop.IconPx > 72) s.Desktop.IconPx = 44;
         if (s.Dock.IconSize < 20) s.Dock.IconSize = 34;
         if (s.Dock.MaxPinned < 5) s.Dock.MaxPinned = 20;
         if (s.Panel.IconPx < 32 || s.Panel.IconPx > 96) s.Panel.IconPx = 48;

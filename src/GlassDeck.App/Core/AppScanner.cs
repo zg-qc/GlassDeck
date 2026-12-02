@@ -24,7 +24,7 @@ public static class AppScanner
         var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
         // 1) 桌面图标放最前面（用户最想先看到的就是自己桌面上的东西）
-        var desktopCount = ScanDesktop(list, seen);
+        var desktopCount = ScanDesktopInto(list, seen);
         progress?.Invoke($"桌面：{desktopCount} 项");
 
         // 2) 系统工具单独成组，永远不进「全部」
@@ -143,6 +143,9 @@ public static class AppScanner
         entry.Group = GroupDesktop;
         return entry;
     }
+
+    /// <summary>只扫桌面两个目录（桌面层新建/删除/改名后重扫用）</summary>
+    internal static int ScanDesktopInto(List<AppEntry> list, HashSet<string> seen) => ScanDesktop(list, seen);
 
     private static int ScanDesktop(List<AppEntry> list, HashSet<string> seen)
     {

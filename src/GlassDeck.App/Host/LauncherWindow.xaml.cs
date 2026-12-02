@@ -1,4 +1,4 @@
-using System.IO;
+﻿using System.IO;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
@@ -246,12 +246,15 @@ public partial class LauncherWindow : Window
         // 拖到面板空白处：Dock 图标拖下来 = 取消固定；面板内图标拖过去 = 排到最后；
         // 从桌面/资源管理器拖文件进来 = 直接加进面板，落在当前分组下
         AllowDrop = true;
+        _dropHintTimer.Tick += (_, _) => { _dropHintTimer.Stop(); HideDropHint(); };
         DragEnter += (_, e) =>
         {
             // DragEnter 也要定 Effects：只靠 DragOver 的话，鼠标刚进窗口那一下会先显示禁止
             if (e.Data.GetDataPresent(DataFormats.FileDrop))
             {
-                e.Effects = HasDraggable(e.Data) ? DragDropEffects.Copy : DragDropEffects.None;
+                var ok = HasDraggable(e.Data);
+                e.Effects = ok ? DragDropEffects.Copy : DragDropEffects.None;
+                ShowDropHint(ok, e.Data);
                 e.Handled = true;
                 return;
             }
@@ -264,7 +267,10 @@ public partial class LauncherWindow : Window
         {
             if (e.Data.GetDataPresent(DataFormats.FileDrop))
             {
-                e.Effects = HasDraggable(e.Data) ? DragDropEffects.Copy : DragDropEffects.None;
+                _dropHintTimer.Stop();
+                var ok = HasDraggable(e.Data);
+                e.Effects = ok ? DragDropEffects.Copy : DragDropEffects.None;
+                if (ok && DropHint.Visibility != Visibility.Visible) ShowDropHint(true, e.Data);
                 e.Handled = true;
                 return;
             }
@@ -287,9 +293,10 @@ public partial class LauncherWindow : Window
             e.Effects = DragDropEffects.Move;
             e.Handled = true;
         };
-        DragLeave += (_, _) => HideGroupDropLine();
+        DragLeave += (_, _) => { HideGroupDropLine(); HideDropHintSoon(); };
         Drop += (_, e) =>
         {
+            HideDropHint();
             if (e.Data.GetDataPresent(DataFormats.FileDrop))
             {
                 e.Handled = true;
@@ -385,11 +392,48 @@ public partial class LauncherWindow : Window
     [System.Runtime.InteropServices.DllImport("user32.dll")]
     private static extern short GetAsyncKeyState(int vKey);
 
+    private readonly DispatcherTimer _dropHintTimer = new(DispatcherPriority.Background)
+    {
+        Interval = TimeSpan.FromMilliseconds(170)
+    };
+
     private static bool HasDraggable(IDataObject data)
     {
         if (data == null || !data.GetDataPresent(DataFormats.FileDrop)) return false;
         var files = data.GetData(DataFormats.FileDrop) as string[];
         return files != null && files.Any(AppScanner.IsDraggableFile);
+    }
+
+    /// <summary>拖动文件悬在面板上时，整块面板亮一下并告诉你松手会发生什么</summary>
+    private void ShowDropHint(bool ok, IDataObject data)
+    {
+        try
+        {
+            if (!ok) { HideDropHint(); return; }
+
+            var files = data?.GetData(DataFormats.FileDrop) as string[];
+            var n = files?.Count(AppScanner.IsDraggableFile) ?? 0;
+            DropHintSub.Text = n switch
+            {
+                <= 0 => "文件 / 文件夹 / 快捷方式",
+                1 => "1 个项目",
+                _ => $"{n} 个项目"
+            };
+            DropHint.Visibility = Visibility.Visible;
+        }
+        catch { }
+    }
+
+    private void HideDropHint()
+    {
+        if (DropHint != null) DropHint.Visibility = Visibility.Collapsed;
+    }
+
+    /// <summary>拖过子元素时窗口会收到 DragLeave，延迟一点再收提示，免得闪</summary>
+    private void HideDropHintSoon()
+    {
+        _dropHintTimer.Stop();
+        _dropHintTimer.Start();
     }
 
     /// <summary>拖到面板空白处时落到"当前正在看的"那个分组；「全部」「系统工具」走自动判定</summary>
@@ -728,7 +772,7 @@ public partial class LauncherWindow : Window
                 DragBus.BeginGroup(name);
                 try
                 {
-                    DragDrop.DoDragDrop(chip, DragBus.BuildGroup(name), DragDropEffects.Move);
+                    DragDrop.DoDragDrop(chip, DragBus.BuildGroup(name), DragDropEffects.Move | DragDropEffects.Copy);
                 }
                 finally
                 {
@@ -1044,6 +1088,26 @@ public partial class LauncherWindow : Window
 
         BuildItems(q);
         RenderPage();
+        UpdateEmptyHint(q);
+    }
+
+    /// <summary>列表空了就说一句人话：搜索没命中 / 这个分组还是空的</summary>
+    private void UpdateEmptyHint(string q)
+    {
+        var empty = _items == null || _items.Count == 0;
+        EmptyHint.Visibility = empty ? Visibility.Visible : Visibility.Collapsed;
+        if (!empty) return;
+
+        if (!string.IsNullOrEmpty(q))
+        {
+            EmptyHintTitle.Text = "没有匹配的图标";
+            EmptyHintSub.Text = "换个关键词试试，或者按 Esc 清空搜索";
+        }
+        else
+        {
+            EmptyHintTitle.Text = "这里还没有图标";
+            EmptyHintSub.Text = "把文件、文件夹或快捷方式拖进来\n右键空白处可以新建分组";
+        }
     }
 
     /// <summary>把 _filtered 折成"要画的东西"：成文件夹的图标收进一个框里，其余照常</summary>
@@ -1121,6 +1185,7 @@ public partial class LauncherWindow : Window
 
     private void WaitDockThenLayout(int tries)
     {
+
         var dock = Native.FindWindow(null, "GlassDeck Dock");
         var dockReady = dock != IntPtr.Zero && Native.IsWindowVisible(dock);
         if (!dockReady && tries < 5)
@@ -1216,6 +1281,7 @@ public partial class LauncherWindow : Window
     private void OnWindowMouseDown(object sender, MouseButtonEventArgs e)
     {
         if (e.ChangedButton != MouseButton.Left || e.ClickCount != 1) return;
+
         if (IsInteractive(e.OriginalSource as DependencyObject)) return;
 
         // 位置固定时：左键改用来框选（多选后右键批量操作），不再拖动窗口
@@ -1642,15 +1708,18 @@ public partial class LauncherWindow : Window
                 ? _selected.ToList()
                 : new List<AppEntry> { app };
             DragBus.BeginMany(many, "panel");
+            var oldOpacity = tile.Opacity;
+            tile.Opacity = 0.45;           // 拖谁谁是半透明的，一眼看出"正在搬这个"
             try
             {
-                DragDrop.DoDragDrop(tile, DragBus.Build(), DragDropEffects.Move);
+                DragDrop.DoDragDrop(tile, DragBus.Build(), DragDropEffects.Move | DragDropEffects.Copy);
             }
             finally
             {
                 _dragActive = false;
                 DragBus.End();
                 tile.Background = Brushes.Transparent;
+                tile.Opacity = oldOpacity;
             }
         };
 
@@ -1867,7 +1936,7 @@ public partial class LauncherWindow : Window
             DragBus.BeginFolder(folder.Id);
             try
             {
-                DragDrop.DoDragDrop(block, DragBus.BuildFolder(folder.Id), DragDropEffects.Move);
+                DragDrop.DoDragDrop(block, DragBus.BuildFolder(folder.Id), DragDropEffects.Move | DragDropEffects.Copy);
             }
             finally
             {
@@ -2188,14 +2257,17 @@ public partial class LauncherWindow : Window
             DragBus.Begin(app, "panel");
             DragBus.FromFolder = folder.Id;
             ConfigStore.Log($"框内拖动：{app.Name}（{folder.Name}）");
+            var oldOpacity = tile.Opacity;
+            tile.Opacity = 0.45;
             try
             {
-                DragDrop.DoDragDrop(tile, DragBus.Build(), DragDropEffects.Move);
+                DragDrop.DoDragDrop(tile, DragBus.Build(), DragDropEffects.Move | DragDropEffects.Copy);
             }
             finally
             {
                 _dragActive = false;
                 DragBus.End();
+                tile.Opacity = oldOpacity;
             }
         };
 
@@ -2685,10 +2757,78 @@ public partial class LauncherWindow : Window
         }
 
         e.Handled = true;
+
+        // 右键走 Windows 原装菜单（打开方式/发送到/属性/兼容性都在），
+        // 自己的几项由 ShellMenu 插到菜单最上面；失败则退回自绘菜单。
+        if (!string.IsNullOrWhiteSpace(hit.Path) &&
+            !string.Equals(hit.Source, "uwp", StringComparison.OrdinalIgnoreCase))
+        {
+            try
+            {
+                var sp = PointToScreen(p);
+                var hwnd = new WindowInteropHelper(this).Handle;
+                if (ShellMenu.ShowForPath(hwnd, hit.Path, (int)sp.X, (int)sp.Y,
+                                          BuildOwnShellItems(hit), out var err))
+                {
+                    ConfigStore.Log($"原生右键：{hit.Name}");
+                    return;
+                }
+                ConfigStore.Log("原生右键失败，退回自绘菜单：" + err);
+            }
+            catch (Exception ex)
+            {
+                ConfigStore.Log("原生右键异常，退回自绘菜单：" + ex.Message);
+            }
+        }
+
         if (_selected.Count > 1 && _selected.Contains(hit))
             ShowMenuAt(p, BuildSelectionMenu());
         else
             ShowMenuAt(p, BuildAppMenu(hit));
+    }
+
+    /// <summary>追加到原生菜单最下面的那几项（顺序 = 显示顺序，作为一整组）</summary>
+    private List<ShellMenu.OwnItem> BuildOwnShellItems(AppEntry app)
+    {
+        var list = new List<ShellMenu.OwnItem>();
+
+        list.Add(new ShellMenu.OwnItem
+        {
+            Text = app.Pinned ? "从 Dock 移除" : "固定到 Dock",
+            Click = () =>
+            {
+                app.Pinned = !app.Pinned;
+                ConfigStore.Save(_cfg);
+                _onRefresh?.Invoke();
+                Reload();
+            }
+        });
+
+        list.Add(new ShellMenu.OwnItem
+        {
+            Text = "移入分组…",
+            Click = () => ShowOwnGroupMenu(app)
+        });
+
+        list.Add(new ShellMenu.OwnItem
+        {
+            Text = "从面板移除（不删文件）",
+            Click = () => DeleteApps(new List<AppEntry> { app })
+        });
+
+        return list;
+    }
+
+    /// <summary>原生菜单里点「移入分组…」：再弹一个只有分组列表的小菜单</summary>
+    private void ShowOwnGroupMenu(AppEntry app)
+    {
+        try
+        {
+            var m = new ContextMenu { PlacementTarget = this, Placement = PlacementMode.MousePoint };
+            m.Items.Add(BuildGroupSubmenu(new List<AppEntry> { app }));
+            m.IsOpen = true;
+        }
+        catch (Exception ex) { ConfigStore.Log("移入分组菜单失败 " + ex.Message); }
     }
 
     /// <summary>单个应用的右键菜单：固定/取消固定、移入分组、打开位置、删除图标</summary>
@@ -2816,8 +2956,41 @@ public partial class LauncherWindow : Window
         menu.Items.Add(miRefresh);
         menu.Items.Add(miSettings);
 
+        // 留个入口进 Windows 原装的桌面菜单（查看/排序/刷新/新建/显示设置/个性化）
+        var miSys = new MenuItem { Header = "Windows 桌面菜单…" };
+        miSys.Click += (_, _) => ShowNativeDesktopMenu();
+        menu.Items.Add(Sep());
+        menu.Items.Add(miSys);
+
         GuardMenu(menu);
         return menu;
+    }
+
+    /// <summary>把右键转发给系统桌面视图，弹出 Windows 原装的桌面背景菜单</summary>
+    private void ShowNativeDesktopMenu()
+    {
+        try
+        {
+            var progman = Native.FindWindow("Progman", null);
+            var defView = progman == IntPtr.Zero
+                ? IntPtr.Zero
+                : Native.FindWindowEx(progman, IntPtr.Zero, "SHELLDLL_DefView", null);
+
+            if (defView == IntPtr.Zero)
+            {
+                GlassDialog.Info(this, "系统桌面菜单", "没找到系统桌面视图（SHELLDLL_DefView），可能已被其他桌面软件接管。");
+                return;
+            }
+
+            if (!Native.GetCursorPos(out var pt)) return;
+            var lp = (IntPtr)((pt.Y << 16) | (pt.X & 0xFFFF));
+            Native.PostMessage(defView, Native.WM_CONTEXTMENU, defView, lp);
+            ConfigStore.Log($"系统桌面菜单：已转发 WM_CONTEXTMENU @{pt.X},{pt.Y}");
+        }
+        catch (Exception ex)
+        {
+            ConfigStore.Log("系统桌面菜单失败 " + ex.Message);
+        }
     }
 
     /// <summary>空白处右键「新建文件夹」：建一个 1×1 的空框，等着往里拖图标（不会被"成员不足两个"自动解散）</summary>
@@ -3112,6 +3285,7 @@ public partial class LauncherWindow : Window
     private void ClosePanel(string why = "未知")
     {
         if (_closing) return;
+
         _closing = true;
         ConfigStore.Log("面板关闭：" + why);
         Close();

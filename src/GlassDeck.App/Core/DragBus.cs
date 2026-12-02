@@ -1,3 +1,4 @@
+using System.IO;
 using System.Windows;
 using GlassDeck.Models;
 
@@ -95,7 +96,32 @@ internal static class DragBus
         data.SetData(Format, App?.Identity ?? "");
         data.SetData(DataFormats.Text,
             Apps != null && Apps.Count > 1 ? $"{Apps.Count} 个应用" : (App?.Name ?? ""));
+        AttachFiles(data);
         return data;
+    }
+
+    /// <summary>
+    /// 把真实路径挂进 FileDrop：这样同一个图标既能拖到资源管理器/桌面（复制文件），
+    /// 也能拖进别的程序（以文件方式打开）。只挂磁盘上真存在的路径，UWP/开始菜单条目跳过。
+    /// </summary>
+    private static void AttachFiles(DataObject data)
+    {
+        var paths = All
+            .Select(a => a?.Path)
+            .Where(p => !string.IsNullOrWhiteSpace(p) && File.Exists(p))
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToArray();
+        if (paths.Length == 0) return;
+
+        data.SetData(DataFormats.FileDrop, paths);
+
+        // 默认给"复制"：拖到同盘目录时资源管理器默认是移动，容易把用户的文件搬走。
+        // 想移动的话按住 Shift 拖即可。
+        try
+        {
+            data.SetData("Preferred DropEffect", new MemoryStream(BitConverter.GetBytes(1))); // DROPEFFECT_COPY
+        }
+        catch { }
     }
 
     public static DataObject BuildFolder(string folderId)

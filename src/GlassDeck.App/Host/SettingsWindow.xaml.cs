@@ -118,6 +118,13 @@ public partial class SettingsWindow : Window
         Loaded += (_, _) => PlaceOnScreen();
         Closed += (_, _) => ConfigStore.Log("设置窗关闭");
 
+        FitToScreen();
+        Grip.DragDelta += (_, e) =>
+        {
+            Width = Math.Clamp(Width + e.HorizontalChange, MinWidth, MaxWidth);
+            Height = Math.Clamp(Height + e.VerticalChange, MinHeight, MaxHeight);
+        };
+
         // 首帧就落在 Dock 那块屏上：WindowStartupLocation=CenterScreen 会跟着鼠标
         // 跑到副屏去，这里先按目标屏工作区给初值（主屏 100% 缩放时即像素值）
         if (_screen != null)
@@ -125,8 +132,39 @@ public partial class SettingsWindow : Window
             var wa = _screen.WorkingArea;
             Left = wa.X + (wa.Width - Width) / 2;
             Top = wa.Y + (wa.Height - Height) / 2;
-            ConfigStore.Log($"设置窗初值 {Left},{Top}");
+            ConfigStore.Log($"设置窗初值 {Left},{Top} {Width}x{Height}");
         }
+    }
+
+    /// <summary>
+    /// 按目标屏的工作区定初始尺寸：1080p 用 460×820，小屏（1366×768、720p）等比收小，
+    /// 大屏略放大；上限不超过工作区的 90%，下限保证内容还能看清（超出的部分由内容区滚动）。
+    /// </summary>
+    private void FitToScreen()
+    {
+        var px = _screen?.WorkingArea
+                 ?? System.Windows.Forms.Screen.PrimaryScreen!.WorkingArea;
+
+        // 物理像素 → DIP：用主屏的 DIP/像素比换算（异构 DPI 下这是最稳的近似）
+        var primaryPx = System.Windows.Forms.Screen.PrimaryScreen!.WorkingArea.Height;
+        var dipPerPx = primaryPx > 0 ? SystemParameters.WorkArea.Height / primaryPx : 1.0;
+        if (dipPerPx <= 0) dipPerPx = 1.0;
+
+        var waW = px.Width * dipPerPx;
+        var waH = px.Height * dipPerPx;
+
+        // 以 1080p 为基准，0.80～1.15 之间浮动
+        var scale = Math.Clamp(waH / 1080.0, 0.80, 1.15);
+
+        MinWidth = 400;
+        MinHeight = 470;
+        MaxWidth = Math.Max(MinWidth, waW * 0.95);
+        MaxHeight = Math.Max(MinHeight, waH * 0.95);
+
+        Width = Math.Clamp(460 * scale, MinWidth, Math.Min(MaxWidth, waW * 0.90));
+        Height = Math.Clamp(820 * scale, MinHeight, Math.Min(MaxHeight, waH * 0.90));
+
+        ConfigStore.Log($"设置窗自适应：屏 {px.Width}x{px.Height} 像素，缩放系数 {scale:0.00}，窗口 {Width:0}x{Height:0} DIP");
     }
 
     /// <summary>

@@ -60,8 +60,11 @@ internal static class Native
     [DllImport("user32.dll")] internal static extern bool IsWindowVisible(IntPtr hWnd);
     [DllImport("psapi.dll")] internal static extern bool EmptyWorkingSet(IntPtr hProcess);
     [DllImport("user32.dll")] internal static extern bool GetWindowRect(IntPtr hWnd, out RECT r);
+    [DllImport("user32.dll")] internal static extern IntPtr GetForegroundWindow();
     [DllImport("user32.dll")] internal static extern bool SetWindowPos(IntPtr hWnd, IntPtr after, int x, int y, int cx, int cy, uint flags);
     [DllImport("user32.dll")] internal static extern uint GetDpiForWindow(IntPtr hWnd);
+    [DllImport("user32.dll", EntryPoint = "GetWindowLongPtrW")] internal static extern IntPtr GetWindowLongPtr(IntPtr hWnd, int nIndex);
+    [DllImport("user32.dll", EntryPoint = "SetWindowLongPtrW")] internal static extern IntPtr SetWindowLongPtr(IntPtr hWnd, int nIndex, IntPtr dwNewLong);
     [DllImport("user32.dll")] internal static extern bool PostMessage(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] internal static extern IntPtr FindWindowEx(IntPtr parent, IntPtr after, string cls, string title);
     [DllImport("user32.dll")] internal static extern bool RegisterHotKey(IntPtr hWnd, int id, uint fsModifiers, uint vk);
@@ -69,11 +72,23 @@ internal static class Native
 
     internal static readonly IntPtr HWND_TOPMOST = new IntPtr(-1);
     internal static readonly IntPtr HWND_NOTOPMOST = new IntPtr(-2);
+    /// <summary>压到 Z 序最底：永远不盖住任何程序窗口</summary>
+    internal static readonly IntPtr HWND_BOTTOM = new IntPtr(1);
     internal const uint SWP_NOSIZE = 0x0001;
     internal const uint SWP_NOMOVE = 0x0002;
     internal const uint SWP_NOACTIVATE = 0x0010;
     internal const uint SWP_HIDEWINDOW = 0x0080;
     internal const uint SWP_SHOWWINDOW = 0x0040;
+    internal const int WM_CONTEXTMENU = 0x007B;
+
+    internal const int GWL_EXSTYLE = -20;
+    internal const int GWL_STYLE = -16;
+    internal const long WS_SYSMENU = 0x00080000L;
+    internal const long WS_MINIMIZEBOX = 0x00020000L;
+    internal const long WS_MAXIMIZEBOX = 0x00010000L;
+    internal const int SW_RESTORE = 9;
+    /// <summary>点击不激活：窗口不会因为被点而冒到前面，也不抢焦点</summary>
+    internal const int WS_EX_NOACTIVATE = 0x08000000;
 
     internal const uint BELOW_NORMAL_PRIORITY_CLASS = 0x00004000;
     internal const int SW_SHOWNOACTIVATE = 4;

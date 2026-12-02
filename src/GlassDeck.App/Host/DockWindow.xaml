@@ -4,18 +4,18 @@
         Title="GlassDeck Dock"
         WindowStyle="None"
         AllowsTransparency="True"
-        Background="Transparent"
+        Background="#00000000"
         ShowInTaskbar="False"
         ResizeMode="NoResize"
         UseLayoutRounding="True"
         SnapsToDevicePixels="True"
         TextOptions.TextFormattingMode="Display">
-  <Grid x:Name="Host">
+  <Grid x:Name="Host" Background="#00000000">
     <!-- 背景层：只有它跟着透明度淡出，图标层在上面保持不透明 -->
-    <Border x:Name="Glass" CornerRadius="20" BorderThickness="1" BorderBrush="#1FFFFFFF" Background="#E60F1318">
+    <Border x:Name="Glass" CornerRadius="20" Background="#E60F1318">
       <Grid>
         <!-- 背景位图层：跟着桌面走，不跟着窗口走 -->
-        <Border x:Name="GlassImage" CornerRadius="20" IsHitTestVisible="False"/>
+        <Border x:Name="GlassImage" CornerRadius="20" IsHitTestVisible="False" ClipToBounds="True"/>
         <Border x:Name="Tint" CornerRadius="20" Background="#000000" Opacity="0.32"/>
         <Border x:Name="Gloss" CornerRadius="20" IsHitTestVisible="False">
           <Border.Background>

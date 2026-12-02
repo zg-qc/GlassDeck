@@ -106,6 +106,33 @@ public class StartupSettings
     public bool WaitForIdle { get; set; } = true;
 }
 
+/// <summary>桌面层（接管系统桌面图标）里一个分组的盒子</summary>
+public class DesktopBox
+{
+    /// <summary>相对工作区的比例（0~1）：换分辨率/换屏后不会跑到屏幕外；-1 表示还没摆过</summary>
+    public double X { get; set; } = -1;
+    public double Y { get; set; } = -1;
+    public double W { get; set; } = 320;
+    public bool Collapsed { get; set; }
+}
+
+public class DesktopLayerSettings
+{
+    /// <summary>上次正常退出时是否处于接管状态：启动时据此自动接管</summary>
+    public bool Enabled { get; set; }
+    /// <summary>盒子位置：键是分组名；多屏时是 "屏序号#分组名"</summary>
+    public Dictionary<string, DesktopBox> Boxes { get; set; } = new();
+    /// <summary>盒子内图标的手工顺序：键是分组名，值是 Identity 列表</summary>
+    public Dictionary<string, List<string>> Orders { get; set; } = new();
+    public int IconPx { get; set; } = 44;
+    /// <summary>排序方式：name / type / size / time / manual（manual = 用户拖出来的顺序）</summary>
+    public string SortMode { get; set; } = "name";
+    /// <summary>接管所有显示器（否则只接管主屏）</summary>
+    public bool AllMonitors { get; set; } = true;
+    /// <summary>盒子标题栏上的数量、折叠按钮是否显示</summary>
+    public bool ShowBoxHeader { get; set; } = true;
+}
+
 public class HotkeySettings
 {
     /// <summary>切换桌面图标显示/隐藏，形如 Ctrl+Alt+D；留空即不启用</summary>
@@ -141,4 +168,5 @@ public class Settings
     public UpdateSettings Update { get; set; } = new();
     public StartupSettings Startup { get; set; } = new();
     public HotkeySettings Hotkeys { get; set; } = new();
+    public DesktopLayerSettings Desktop { get; set; } = new();
 }

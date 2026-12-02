@@ -101,6 +101,30 @@ public static class Hotkeys
         return true;
     }
 
+    /// <summary>显式设置系统桌面图标是否可见（桌面接管/恢复用）；返回是否成功</summary>
+    public static bool SetDesktopIconsVisible(bool visible)
+    {
+        try
+        {
+            var list = DesktopListView();
+            if (list == IntPtr.Zero) return false;
+            Native.ShowWindow(list, visible ? Native.SW_SHOW : Native.SW_HIDE);
+            return true;
+        }
+        catch { return false; }
+    }
+
+    /// <summary>系统桌面图标当前是否可见（自检/诊断用）</summary>
+    public static bool DesktopIconsVisible()
+    {
+        try
+        {
+            var list = DesktopListView();
+            return list != IntPtr.Zero && Native.IsWindowVisible(list);
+        }
+        catch { return false; }
+    }
+
     /// <summary>桌面图标所在的 SysListView32（Win10/11 可能在 Progman 或某个 WorkerW 下面）</summary>
     private static IntPtr DesktopListView()
     {
