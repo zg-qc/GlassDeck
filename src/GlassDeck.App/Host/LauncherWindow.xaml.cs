@@ -41,6 +41,18 @@ public partial class LauncherWindow : Window
     private int _selCols;
     /// <summary>磁贴 → 应用，框选判定和选中高亮都要用</summary>
     private readonly Dictionary<AppEntry, Border> _tileFor = new();
+    /// <summary>所有可点选的磁贴（顶层图标 + 文件夹里的图标）→ 边框；选中高亮与快捷键都走这里</summary>
+    private readonly Dictionary<AppEntry, Border> _tileView = new();
+    /// <summary>Shift 连选的锚点：上一次不带修饰键单击的那个图标</summary>
+    private AppEntry _anchor;
+    /// <summary>键盘操作的目标：F2 / Delete / Enter 都作用于它（或整个选区）</summary>
+    private AppEntry _focusEntry;
+    /// <summary>当前被单击选中的文件夹方块（跟图标选区互斥）</summary>
+    private Border _selBlock;
+    private readonly DispatcherTimer _toastTimer = new(DispatcherPriority.Background)
+    {
+        Interval = TimeSpan.FromSeconds(2.2)
+    };
 
     /// <summary>本屏画出来的文件夹框：右键要区分"点在框上"（弹框菜单）和"点在空白"（弹面板菜单）</summary>
     private readonly HashSet<FrameworkElement> _folderBlocks = new();
@@ -247,6 +259,7 @@ public partial class LauncherWindow : Window
         // 从桌面/资源管理器拖文件进来 = 直接加进面板，落在当前分组下
         AllowDrop = true;
         _dropHintTimer.Tick += (_, _) => { _dropHintTimer.Stop(); HideDropHint(); };
+        _toastTimer.Tick += (_, _) => { _toastTimer.Stop(); if (Toast != null) Toast.Visibility = Visibility.Collapsed; };
         DragEnter += (_, e) =>
         {
             // DragEnter 也要定 Effects：只靠 DragOver 的话，鼠标刚进窗口那一下会先显示禁止
@@ -1296,6 +1309,9 @@ public partial class LauncherWindow : Window
             return;
         }
 
+        // 空白处按下 = 取消选中，然后才是拖窗口
+        ClearSelection();
+
         var hwnd = new WindowInteropHelper(this).Handle;
         var r = default(Native.RECT);
         if (hwnd == IntPtr.Zero || !Native.GetWindowRect(hwnd, out r)) return;
@@ -1418,23 +1434,68 @@ public partial class LauncherWindow : Window
 
     private void ClearSelection()
     {
-        if (_selected.Count == 0) return;
+        var had = _selBlock != null || _selected.Count > 0;
+        if (!had) return;
+
+        if (_selBlock != null)
+        {
+            _selBlock.BorderBrush = BlockIdleBorder;
+            _selBlock = null;
+        }
+
         _selected.Clear();
+        _anchor = null;
+        _focusEntry = null;
         ApplySelectionVisuals();
     }
 
     private static readonly Brush SelectedBrush = new SolidColorBrush(Color.FromArgb(48, 143, 227, 255));
+    private static readonly Brush SelectedFocusedBrush = new SolidColorBrush(Color.FromArgb(78, 143, 227, 255));
+    private static readonly Brush BlockIdleBorder = new SolidColorBrush(Color.FromArgb(58, 255, 255, 255));
 
     private void ApplySelectionVisuals()
     {
-        foreach (var kv in _tileFor)
+        foreach (var kv in _tileView)
         {
             var on = _selected.Contains(kv.Key);
-            kv.Value.Background = on ? SelectedBrush : Brushes.Transparent;
+            var focused = ReferenceEquals(kv.Key, _focusEntry);
+            kv.Value.Background = on ? (focused ? SelectedFocusedBrush : SelectedBrush) : Brushes.Transparent;
             kv.Value.BorderBrush = on
-                ? new SolidColorBrush(Color.FromArgb(170, 143, 227, 255))
+                ? new SolidColorBrush(Color.FromArgb((byte)(focused ? 235 : 170), 143, 227, 255))
                 : Brushes.Transparent;
         }
+
+        // 文件夹方块的高亮：被单击就是它，换个选区就还回原来的边框
+        if (_selBlock != null)
+            _selBlock.BorderBrush = new SolidColorBrush(Color.FromArgb(190, 143, 227, 255));
+
+        // 主界面选上了东西 → 通知外部（底栏把自己的选中清掉）
+        if (_selected.Count > 0) SelectionMade?.Invoke();
+    }
+
+    /// <summary>主界面出现选中时触发，给底栏做互斥</summary>
+    public event Action SelectionMade;
+
+    /// <summary>外部（底栏选中）要求取消主界面的选中</summary>
+    public void ClearSelectionFromOutside() => ClearSelection();
+
+    /// <summary>单击文件夹方块：只高亮这一块，图标选区一并清掉</summary>
+    private void SelectBlock(Border block)
+    {
+        if (_selected.Count > 0 || _focusEntry != null)
+        {
+            _selected.Clear();
+            _focusEntry = null;
+            _anchor = null;
+            ApplySelectionVisuals();
+        }
+
+        if (_selBlock != null && !ReferenceEquals(_selBlock, block))
+            _selBlock.BorderBrush = BlockIdleBorder;
+        _selBlock = block;
+        block.BorderBrush = new SolidColorBrush(Color.FromArgb(190, 143, 227, 255));
+        SelectionMade?.Invoke();
+        FocusForKeys();
     }
 
     /// <summary>按钮/输入框/滑杆/图标磁贴这些要留给它们自己，不能当成拖动手柄</summary>
@@ -1558,12 +1619,16 @@ public partial class LauncherWindow : Window
 
         ItemsHost.Children.Clear();
         _tileFor.Clear();
+        _tileView.Clear();
         _folderBlocks.Clear();
         _selected.Clear();
+        _anchor = null;
+        _focusEntry = null;
+        _selBlock = null;
 
         CountText.Text = _cfg.Panel.Locked
-            ? $"{_items.Count} 项 ｜ 左键拖动可框选，右键批量操作"
-            : $"{_items.Count} 项";
+            ? $"{_items.Count} 项 ｜ 单击选中 · 双击打开 · 拖空白框选"
+            : $"{_items.Count} 项 ｜ 单击选中 · 双击打开";
         Scroller.ScrollToTop();
 
         if (_items.Count == 0)
@@ -1673,6 +1738,7 @@ public partial class LauncherWindow : Window
             Tag = "nodrag"
         };
         _tileFor[app] = tile;
+        _tileView[app] = tile;
 
         tile.MouseEnter += (_, _) =>
         {
@@ -1680,23 +1746,28 @@ public partial class LauncherWindow : Window
             tile.Background = new SolidColorBrush(Color.FromArgb(20, 255, 255, 255));
         };
         tile.MouseLeave += (_, _) => tile.Background = _selected.Contains(app) ? SelectedBrush : Brushes.Transparent;
-        tile.MouseLeftButtonUp += (_, e) =>
-        {
-            e.Handled = true;
-            if (_dragged) return;          // 拖完松手不要顺手把应用启动了
-            var ok = Launcher.Launch(app);
-            if (ok) ClosePanel();
-        };
 
+        // ---- 单击 = 选中（Ctrl 增减、Shift 连选），双击 = 启动，跟 Windows 桌面一致 ----
         // ---- 拖动：面板内排序 / 拖到 Dock 固定 / 把 Dock 图标拖下来取消固定 ----
         tile.MouseLeftButtonDown += (_, e) =>
         {
+            if (e.ClickCount == 2)
+            {
+                e.Handled = true;
+                _dragged = true;          // 双击的第二下别再变成拖动
+                _dragActive = false;
+                LaunchFromPanel(app);
+                return;
+            }
+
+            SelectTile(app);
             _dragStart = e.GetPosition(this);
             _dragged = false;
             // 不设 e.Handled，窗口的拖动逻辑会自己判断 Tag=nodrag 跳过
         };
         tile.MouseMove += (_, e) =>
         {
+            if (_dragged) return;          // 已经拖过一轮 / 双击启动中，别再起一次
             if (e.LeftButton != MouseButtonState.Pressed) return;
             var p = e.GetPosition(this);
             if (Math.Abs(p.X - _dragStart.X) < 12 && Math.Abs(p.Y - _dragStart.Y) < 12) return;
@@ -1718,7 +1789,7 @@ public partial class LauncherWindow : Window
             {
                 _dragActive = false;
                 DragBus.End();
-                tile.Background = Brushes.Transparent;
+                tile.Background = _selected.Contains(app) ? SelectedBrush : Brushes.Transparent;
                 tile.Opacity = oldOpacity;
             }
         };
@@ -2216,6 +2287,8 @@ public partial class LauncherWindow : Window
             Height = _tileH - 8,
             CornerRadius = new CornerRadius(12),
             Background = Brushes.Transparent,
+            BorderBrush = Brushes.Transparent,
+            BorderThickness = new Thickness(1),
             Padding = new Thickness(6, 6, 6, 4),
             Margin = new Thickness(4),
             Child = stack,
@@ -2223,14 +2296,10 @@ public partial class LauncherWindow : Window
             ToolTip = app.Name,
             Tag = "nodrag"
         };
+        _tileView[app] = tile;
 
-        tile.MouseEnter += (_, _) => tile.Background = new SolidColorBrush(Color.FromArgb(18, 255, 255, 255));
-        tile.MouseLeave += (_, _) => tile.Background = Brushes.Transparent;
-        tile.MouseLeftButtonUp += (_, e) =>
-        {
-            e.Handled = true;
-            if (Launcher.Launch(app)) ClosePanel();
-        };
+        tile.MouseEnter += (_, _) => { if (!_selected.Contains(app)) tile.Background = new SolidColorBrush(Color.FromArgb(18, 255, 255, 255)); };
+        tile.MouseLeave += (_, _) => tile.Background = _selected.Contains(app) ? SelectedBrush : Brushes.Transparent;
         tile.MouseRightButtonUp += (_, e) =>
         {
             e.Handled = true;
@@ -2238,11 +2307,19 @@ public partial class LauncherWindow : Window
             ShowMenuAt(e.GetPosition(this), BuildFolderMenu(folder, app));
         };
 
-        // 拖：框内换顺序；拖到框外 = 移出文件夹
+        // 拖：框内换顺序；拖到框外 = 移出文件夹；单击选中、双击启动
         var downAt = default(Point);
         var down = false;
         tile.MouseLeftButtonDown += (_, e) =>
         {
+            if (e.ClickCount == 2)
+            {
+                e.Handled = true;
+                down = false;
+                LaunchFromPanel(app);
+                return;
+            }
+            SelectTile(app);
             down = true;
             downAt = e.GetPosition(this);
         };
@@ -2400,12 +2477,18 @@ public partial class LauncherWindow : Window
 
         tile.MouseEnter += (_, _) => tile.Background = new SolidColorBrush(Color.FromArgb(22, 255, 255, 255));
         tile.MouseLeave += (_, _) => { if (DragBus.App == null) tile.Background = Brushes.Transparent; };
-        tile.MouseLeftButtonUp += (_, e) =>
+        // 单击选中这一块，双击展开成一整块（跟 Windows 里单击选中、双击打开文件夹一致）
+        tile.MouseLeftButtonDown += (_, e) =>
         {
-            e.Handled = true;
-            folder.Expanded = true;      // 点一下重新展开成一整块
-            ConfigStore.Save(_cfg);
-            ApplyFilter();
+            if (e.ClickCount == 2)
+            {
+                e.Handled = true;
+                folder.Expanded = true;      // 点两下重新展开成一整块
+                ConfigStore.Save(_cfg);
+                ApplyFilter();
+                return;
+            }
+            SelectBlock(tile);
         };
 
         var menu = BuildFolderMenu(folder);
@@ -3297,8 +3380,49 @@ public partial class LauncherWindow : Window
     {
         if (e.Key == Key.Escape) { ClosePanel(); e.Handled = true; return; }
 
-        // 只有不是输入框在收键盘时，才把翻页键让给列表
+        // 只有不是输入框在收键盘时，才把快捷键让给列表
         if (e.OriginalSource is TextBox) return;
+
+        var ctrl = (Keyboard.Modifiers & ModifierKeys.Control) != 0;
+
+        // ---- Windows 桌面那套快捷键（选中图标之后才生效）----
+        if (ctrl && e.Key == Key.A)
+        {
+            _selected.Clear();
+            foreach (var kv in _tileView)
+                if (kv.Value.IsVisible) _selected.Add(kv.Key);
+            _focusEntry = _selected.FirstOrDefault();
+            _anchor = _focusEntry;
+            ApplySelectionVisuals();
+            ToastNote($"已选中 {_selected.Count} 个");
+            e.Handled = true;
+            return;
+        }
+        if (ctrl && (e.Key == Key.C || e.Key == Key.X))
+        {
+            CopySelectionToClipboard(e.Key == Key.X);
+            e.Handled = true;
+            return;
+        }
+        if (ctrl && e.Key == Key.V)
+        {
+            PasteFromClipboard();
+            e.Handled = true;
+            return;
+        }
+
+        if (e.Key == Key.F2) { RenameSelected(); e.Handled = true; return; }
+        if (e.Key == Key.Delete) { DeleteSelectedToRecycleBin(); e.Handled = true; return; }
+        if (e.Key == Key.Enter) { LaunchSelected(); e.Handled = true; return; }
+
+        if (_selected.Count > 0 &&
+            (e.Key == Key.Left || e.Key == Key.Right || e.Key == Key.Up || e.Key == Key.Down) &&
+            MoveSelectionByKey(e.Key))
+        {
+            e.Handled = true;
+            return;
+        }
+
         if (e.Key == Key.PageDown)
         {
             Scroller.ScrollToVerticalOffset(Scroller.VerticalOffset + Math.Max(120, Scroller.ViewportHeight * 0.9));
@@ -3309,6 +3433,413 @@ public partial class LauncherWindow : Window
             Scroller.ScrollToVerticalOffset(Math.Max(0, Scroller.VerticalOffset - Math.Max(120, Scroller.ViewportHeight * 0.9)));
             e.Handled = true;
         }
+    }
+
+    // ---------------- 选中 / 快捷键 ----------------
+
+    /// <summary>单击磁贴：默认单选，Ctrl 增减，Shift 连选</summary>
+    private void SelectTile(AppEntry app)
+    {
+        if (app == null) return;
+        var ctrl = (Keyboard.Modifiers & ModifierKeys.Control) != 0;
+        var shift = (Keyboard.Modifiers & ModifierKeys.Shift) != 0;
+
+        ClearBlockSelection();
+
+        if (shift && _anchor != null && !ReferenceEquals(_anchor, app))
+        {
+            SelectRange(_anchor, app);
+        }
+        else if (ctrl)
+        {
+            if (!_selected.Remove(app)) _selected.Add(app);
+            _anchor = app;
+        }
+        else
+        {
+            _selected.Clear();
+            _selected.Add(app);
+            _anchor = app;
+        }
+
+        _focusEntry = app;
+        _selCols = 0;                 // 单选没有形状，之后建文件夹按默认列数
+        ApplySelectionVisuals();
+        FocusForKeys();
+    }
+
+    /// <summary>只选中一个（方向键、程序化选择用）</summary>
+    private void SelectOnly(AppEntry app)
+    {
+        if (app == null) return;
+        _selected.Clear();
+        _selected.Add(app);
+        _anchor = app;
+        _focusEntry = app;
+        _selCols = 0;
+        ApplySelectionVisuals();
+        FocusForKeys();
+    }
+
+    /// <summary>Shift 连选：按屏幕上的顺序把锚点到目标之间整段选上</summary>
+    private void SelectRange(AppEntry from, AppEntry to)
+    {
+        var order = VisibleOrder();
+        var i = order.IndexOf(from);
+        var j = order.IndexOf(to);
+        if (i < 0 || j < 0) { _selected.Clear(); _selected.Add(to); return; }
+
+        _selected.Clear();
+        for (var k = Math.Min(i, j); k <= Math.Max(i, j); k++) _selected.Add(order[k]);
+        _selCols = 0;
+    }
+
+    /// <summary>按屏幕位置排出可见图标的先后（先上后下、先左后右）</summary>
+    private List<AppEntry> VisibleOrder()
+    {
+        var list = new List<(AppEntry app, double x, double y)>();
+        foreach (var kv in _tileView)
+        {
+            var t = kv.Value;
+            if (!t.IsVisible || t.ActualWidth <= 0) continue;
+            try
+            {
+                var p = t.TransformToAncestor(this).Transform(new Point(0, 0));
+                list.Add((kv.Key, p.X, p.Y));
+            }
+            catch { }
+        }
+        return list
+            .OrderBy(a => Math.Round(a.y / Math.Max(1, _tileH)))
+            .ThenBy(a => a.x)
+            .Select(a => a.app)
+            .ToList();
+    }
+
+    /// <summary>方向键换选中：按几何位置找那个方向上最近的邻居</summary>
+    private bool MoveSelectionByKey(Key key)
+    {
+        var order = VisibleOrder();
+        if (order.Count == 0) return false;
+
+        var cur = _focusEntry != null && _tileView.ContainsKey(_focusEntry) ? _focusEntry : null;
+        if (cur == null)
+        {
+            SelectOnly(order[0]);
+            return true;
+        }
+
+        var from = TileCenter(cur);
+        AppEntry best = null;
+        var bestScore = double.MaxValue;
+
+        foreach (var cand in order)
+        {
+            if (ReferenceEquals(cand, cur)) continue;
+            var to = TileCenter(cand);
+            var dx = to.X - from.X;
+            var dy = to.Y - from.Y;
+
+            var ok = key switch
+            {
+                Key.Left => dx < -1,
+                Key.Right => dx > 1,
+                Key.Up => dy < -1,
+                Key.Down => dy > 1,
+                _ => false
+            };
+            if (!ok) continue;
+
+            var horizontal = key == Key.Left || key == Key.Right;
+            var main = horizontal ? Math.Abs(dx) : Math.Abs(dy);
+            var side = horizontal ? Math.Abs(dy) : Math.Abs(dx);
+            var score = main + side * 1.6;     // 斜着的邻居加罚，优先同一行/同一列
+            if (score < bestScore) { bestScore = score; best = cand; }
+        }
+
+        if (best == null) return false;
+        SelectOnly(best);
+        try { _tileView[best].BringIntoView(); } catch { }
+        return true;
+    }
+
+    private Point TileCenter(AppEntry app)
+    {
+        try
+        {
+            var t = _tileView[app];
+            return t.TransformToAncestor(this).Transform(new Point(t.ActualWidth / 2, t.ActualHeight / 2));
+        }
+        catch { return new Point(0, 0); }
+    }
+
+    private void ClearBlockSelection()
+    {
+        if (_selBlock == null) return;
+        _selBlock.BorderBrush = BlockIdleBorder;
+        _selBlock = null;
+    }
+
+    /// <summary>选完图标就把键盘焦点从搜索框拿回来，F2/Delete 才不会打进搜索框</summary>
+    private void FocusForKeys()
+    {
+        try
+        {
+            if (SearchBox != null && SearchBox.IsKeyboardFocusWithin) Keyboard.Focus(this);
+        }
+        catch { }
+    }
+
+    private void LaunchFromPanel(AppEntry app)
+    {
+        if (app == null) return;
+        if (Launcher.Launch(app)) ClosePanel();
+    }
+
+    private void LaunchSelected()
+    {
+        var targets = _selected.Count > 0 ? _selected.ToList() : new List<AppEntry>();
+        if (targets.Count == 0 && _focusEntry != null) targets.Add(_focusEntry);
+        if (targets.Count == 0) return;
+
+        foreach (var a in targets) Launcher.Launch(a);
+        if (targets.Count == 1) ClosePanel();
+    }
+
+    /// <summary>F2：改磁盘上的真实名字（快捷方式/文件/文件夹都行，UWP 那种没有文件的跳过）</summary>
+    private void RenameSelected()
+    {
+        if (_selected.Count == 0 && _focusEntry == null) return;
+        if (_selected.Count > 1) { ToastNote("一次只能改一个名字"); return; }
+
+        var app = _selected.FirstOrDefault() ?? _focusEntry;
+        if (app == null) return;
+
+        var path = app.Path;
+        if (string.IsNullOrWhiteSpace(path) || (!File.Exists(path) && !Directory.Exists(path)))
+        {
+            ToastNote("这个图标没有对应的文件，改不了名字");
+            return;
+        }
+
+        var isDir = Directory.Exists(path);
+        var stem = isDir ? Path.GetFileName(path) : Path.GetFileNameWithoutExtension(path);
+        var input = TextPrompt.Ask(this, "重命名", $"把「{app.Name}」改成：", stem);
+        if (input == null) return;
+        input = input.Trim();
+        if (input.Length == 0) return;
+
+        // 文件保留原来的扩展名，免得改个名字把关联改掉了
+        var wanted = isDir
+            ? input
+            : (Path.HasExtension(input) ? input : input + Path.GetExtension(path));
+
+        if (!ShellOps.Rename(path, wanted, out var err))
+        {
+            _dialogOpen = true;
+            GlassDialog.Info(this, "改名失败", err ?? "未知原因");
+            _dialogOpen = false;
+            return;
+        }
+
+        var newPath = Path.Combine(Path.GetDirectoryName(path) ?? "", wanted);
+        var oldId = app.Identity;
+        app.Path = newPath;
+        if (string.Equals(app.LaunchTarget, path, StringComparison.OrdinalIgnoreCase)) app.LaunchTarget = newPath;
+        if (string.IsNullOrEmpty(app.Aumid))
+            app.Name = isDir ? wanted : Path.GetFileNameWithoutExtension(wanted);
+
+        // 手工顺序 / 文件夹成员 / 分组覆盖都是按 Identity 存的，跟着换掉
+        var newId = app.Identity;
+        ReplaceIdentity(oldId, newId);
+
+        ConfigStore.Save(_cfg);
+        ConfigStore.Log($"重命名：{oldId} → {newId}");
+        _onDockChanged?.Invoke();
+        SplitApps();
+        ApplyFilter();
+        SelectOnly(_cfg.Apps.FirstOrDefault(a => string.Equals(a.Identity, newId, StringComparison.OrdinalIgnoreCase)));
+        ToastNote("已改名");
+    }
+
+    /// <summary>Identity 变了（改名/改路径）之后，把引用它的地方一起换掉</summary>
+    private void ReplaceIdentity(string oldId, string newId)
+    {
+        if (string.IsNullOrEmpty(oldId) || string.IsNullOrEmpty(newId) ||
+            string.Equals(oldId, newId, StringComparison.OrdinalIgnoreCase)) return;
+
+        void Swap(List<string> list)
+        {
+            if (list == null) return;
+            for (var i = 0; i < list.Count; i++)
+                if (string.Equals(list[i], oldId, StringComparison.OrdinalIgnoreCase)) list[i] = newId;
+        }
+
+        Swap(_cfg.PanelOrder);
+        Swap(_cfg.DockOrder);
+        foreach (var f in _cfg.Folders ?? new List<AppFolder>()) Swap(f.Members);
+
+        if (_cfg.GroupOverrides != null && _cfg.GroupOverrides.TryGetValue(oldId, out var g))
+        {
+            _cfg.GroupOverrides.Remove(oldId);
+            _cfg.GroupOverrides[newId] = g;
+        }
+    }
+
+    /// <summary>Delete：把选中的项目送进回收站（跟桌面一样，不做永久删除）</summary>
+    private void DeleteSelectedToRecycleBin()
+    {
+        var targets = _selected.Where(a => !string.IsNullOrWhiteSpace(a.Path) &&
+                                           (File.Exists(a.Path) || Directory.Exists(a.Path)))
+                               .ToList();
+        if (targets.Count == 0)
+        {
+            if (_selected.Count > 0) ToastNote("这些图标没有对应的文件，删不了");
+            return;
+        }
+
+        var ok = 0;
+        var failed = new List<string>();
+        foreach (var a in targets)
+        {
+            if (ShellOps.DeleteToRecycleBin(a.Path, out var err))
+            {
+                ok++;
+                RemoveEntryFromConfig(a);
+            }
+            else
+            {
+                failed.Add($"{a.Name}：{err}");
+            }
+        }
+
+        if (ok > 0)
+        {
+            ConfigStore.Save(_cfg);
+            ConfigStore.Log($"移入回收站：{ok} 个" + (failed.Count > 0 ? $"，失败 {failed.Count}" : ""));
+            _selected.Clear();
+            _anchor = null;
+            _focusEntry = null;
+            _onDockChanged?.Invoke();
+            SplitApps();
+            ApplyFilter();
+        }
+
+        if (failed.Count > 0)
+        {
+            _dialogOpen = true;
+            GlassDialog.Info(this, "没能全都删掉", string.Join("\n", failed.Take(6)));
+            _dialogOpen = false;
+        }
+        else if (ok > 0)
+        {
+            ToastNote(ok == 1 ? "已移入回收站" : $"已把 {ok} 个项目移入回收站");
+        }
+    }
+
+    private void RemoveEntryFromConfig(AppEntry a)
+    {
+        var id = a.Identity;
+        _cfg.Apps.RemoveAll(x => ReferenceEquals(x, a) ||
+                                 string.Equals(x.Identity, id, StringComparison.OrdinalIgnoreCase));
+        _cfg.DockOrder?.RemoveAll(x => string.Equals(x, id, StringComparison.OrdinalIgnoreCase));
+        _cfg.PanelOrder?.RemoveAll(x => string.Equals(x, id, StringComparison.OrdinalIgnoreCase));
+        foreach (var f in _cfg.Folders ?? new List<AppFolder>())
+            f.Members?.RemoveAll(m => string.Equals(m, id, StringComparison.OrdinalIgnoreCase));
+        if (_cfg.GroupOverrides != null) _cfg.GroupOverrides.Remove(id);
+    }
+
+    /// <summary>Ctrl+C / Ctrl+X：把选中的真实文件放进剪贴板，粘到资源管理器就是复制/移动</summary>
+    private void CopySelectionToClipboard(bool cut)
+    {
+        var paths = _selected
+            .Select(a => a?.Path)
+            .Where(p => !string.IsNullOrWhiteSpace(p) && (File.Exists(p) || Directory.Exists(p)))
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToArray();
+        if (paths.Length == 0) { ToastNote("选中的图标没有对应的文件"); return; }
+
+        try
+        {
+            var data = new DataObject();
+            data.SetData(DataFormats.FileDrop, paths);
+            // Preferred DropEffect：1 = 复制，2 = 移动（Ctrl+X）
+            data.SetData("Preferred DropEffect", new MemoryStream(BitConverter.GetBytes(cut ? 2 : 1)));
+            Clipboard.SetDataObject(data, true);
+            ToastNote(cut ? $"已剪切 {paths.Length} 个" : $"已复制 {paths.Length} 个");
+        }
+        catch (Exception ex)
+        {
+            ConfigStore.Log("写剪贴板失败：" + ex.Message);
+            ToastNote("剪贴板被别的程序占着，稍后再试");
+        }
+    }
+
+    /// <summary>Ctrl+V：把剪贴板里的文件粘贴到桌面目录，并按当前视图归类</summary>
+    private void PasteFromClipboard()
+    {
+        if (!Clipboard.ContainsFileDropList()) { ToastNote("剪贴板里没有文件"); return; }
+
+        var pasted = ShellOps.PasteFiles(ShellOps.DesktopDir);
+        if (pasted.Count == 0) { ToastNote("粘贴失败"); return; }
+
+        ImportFiles(pasted.ToArray(), TargetGroupForCurrentView());
+        ToastNote($"已粘贴 {pasted.Count} 个");
+    }
+
+    private void ToastNote(string text)
+    {
+        try
+        {
+            if (ToastText == null || Toast == null) return;
+            ToastText.Text = text;
+            Toast.Visibility = Visibility.Visible;
+            _toastTimer.Stop();
+            _toastTimer.Start();
+        }
+        catch { }
+    }
+
+    // ---------------- 自检（不动鼠标，只验证选中状态与画出来的样子） ----------------
+
+    /// <summary>自检用：主界面当前选中的数量（含文件夹方块）</summary>
+    internal int SelfTestSelectedCount => _selected.Count + (_selBlock != null ? 1 : 0);
+
+    /// <summary>程序化选中第一个可见图标，返回一行可读的状态</summary>
+    internal string SelfTestSelectFirst()
+    {
+        try
+        {
+            var order = VisibleOrder();
+            if (order.Count == 0) return "没有可见图标";
+
+            SelectOnly(order[0]);
+            var t = _tileView[order[0]];
+            var bg = t.Background as SolidColorBrush;
+            var bd = t.BorderBrush as SolidColorBrush;
+            return $"可见 {order.Count} 个 · 选中「{order[0].Name}」· 选中数 {_selected.Count} · " +
+                   $"底色 A={bg?.Color.A} 描边 A={bd?.Color.A} · 键盘目标 {_focusEntry?.Name}";
+        }
+        catch (Exception ex) { return "自检异常：" + ex.Message; }
+    }
+
+    /// <summary>把窗口自己渲染成 PNG（不需要截屏，也不会动鼠标）</summary>
+    internal void SelfTestSnapshot(string path)
+    {
+        try
+        {
+            var dpi = VisualTreeHelper.GetDpi(this);
+            var w = Math.Max(1, (int)Math.Ceiling(ActualWidth * dpi.DpiScaleX));
+            var h = Math.Max(1, (int)Math.Ceiling(ActualHeight * dpi.DpiScaleY));
+            var rtb = new RenderTargetBitmap(w, h, 96 * dpi.DpiScaleX, 96 * dpi.DpiScaleY, PixelFormats.Pbgra32);
+            rtb.Render(this);
+
+            var enc = new PngBitmapEncoder();
+            enc.Frames.Add(BitmapFrame.Create(rtb));
+            using var fs = File.Create(path);
+            enc.Save(fs);
+        }
+        catch (Exception ex) { ConfigStore.Log("自检截图失败：" + ex.Message); }
     }
 
     private void OnSearchChanged(object sender, TextChangedEventArgs e)

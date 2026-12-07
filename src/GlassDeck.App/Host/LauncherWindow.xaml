@@ -177,6 +177,14 @@
       </StackPanel>
     </Border>
 
+    <!-- 轻提示：改名 / 删除到回收站 / 粘贴这些操作，结果在底部浮一下 -->
+    <Border x:Name="Toast" Visibility="Collapsed" IsHitTestVisible="False"
+            HorizontalAlignment="Center" VerticalAlignment="Bottom" Margin="0,0,0,72"
+            CornerRadius="12" Background="#E01A2027" BorderBrush="#33FFFFFF" BorderThickness="1"
+            Padding="14,8">
+      <TextBlock x:Name="ToastText" FontSize="12.5" Foreground="#F2FFFFFF"/>
+    </Border>
+
     <!-- 缩放手柄：窗口是无边框的，靠这个角手动改大小；双击恢复"按分辨率自动算" -->
     <Grid x:Name="ResizeGrip" Width="26" Height="26" Margin="0,0,2,2"
           HorizontalAlignment="Right" VerticalAlignment="Bottom"

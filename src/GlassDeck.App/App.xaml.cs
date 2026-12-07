@@ -131,6 +131,10 @@ public partial class App : Application
                 if (e.Args.Any(a => string.Equals(a, "--selftest-desktop", StringComparison.OrdinalIgnoreCase)))
                     _ = RunDesktopSelfTestAsync();
 
+                // 诊断用自检：打开面板、程序化选中第一个图标、把窗口渲染成 PNG（不动鼠标）
+                if (e.Args.Any(a => string.Equals(a, "--selftest-select", StringComparison.OrdinalIgnoreCase)))
+                    _ = RunSelectSelfTestAsync();
+
                 if (Cfg.Update.AutoCheck)
                 {                    // 不轮询：启动后只查一次，错开 15 秒避免和 Dock 首帧抢资源
                     var once = new DispatcherTimer(DispatcherPriority.Background)
@@ -259,6 +263,8 @@ public partial class App : Application
             _dock = new DockWindow(Cfg);
             _dock.LauncherRequested += OnLauncherRequested;
             _dock.SettingsRequested += OpenSettings;
+            // 底栏选中 → 主界面取消选中（两者互斥）
+            _dock.SelectionMade += () => _launcher?.ClearSelectionFromOutside();
         }
         _dock.Show();
         // 不抢焦点：Dock 是常驻挂件，Activate 会把当前前台窗口的焦点拽走
@@ -289,8 +295,11 @@ public partial class App : Application
         var keepOpen = Environment.GetCommandLineArgs().Contains("--panel", StringComparer.OrdinalIgnoreCase);
         _launcher = new LauncherWindow(Cfg, () => RefreshApps(), OpenSettings, CheckUpdate, RefreshDockLayout, keepOpen);
         _launcher.Closed += (_, _) => _launcher = null;
+        // 主界面选中 → 底栏取消选中
+        _launcher.SelectionMade += () => _dock?.ClearSelectionFromOutside();
         _launcher.Show();
         _launcher.Activate();
+        _dock?.ClearSelectionFromOutside();     // 打开面板就把底栏的选中收起来
 
         // 点 Dock 时前台可能还是别的程序，Activate 会被系统挡；再用 Win32 兜一次，保证面板能收键盘
         var handle = new System.Windows.Interop.WindowInteropHelper(_launcher).Handle;
@@ -606,6 +615,58 @@ public partial class App : Application
         try
         {
             File.WriteAllText(Path.Combine(ConfigStore.RootDir, "selftest-desktop.log"), sb.ToString());
+        }
+        catch { }
+
+        Shutdown();
+    }
+
+    /// <summary>
+    /// 选中自检：打开面板 → 程序化选中第一个图标 → 把窗口自己渲染成 PNG。
+    /// 全程不模拟鼠标键盘（不碰用户的光标、不启动任何应用），只用来验证选中高亮画出来了。
+    /// </summary>
+    private async Task RunSelectSelfTestAsync()
+    {
+        var sb = new System.Text.StringBuilder();
+        try
+        {
+            sb.AppendLine("选中自检 " + DateTime.Now.ToString("s"));
+            ShowLauncher();
+            await Task.Delay(1800);
+
+            if (_launcher == null) sb.AppendLine("面板没起来");
+            else
+            {
+                sb.AppendLine(_launcher.SelfTestSelectFirst());
+                await Task.Delay(400);
+
+                var png = Path.Combine(ConfigStore.RootDir, "selftest-select.png");
+                _launcher.SelfTestSnapshot(png);
+                sb.AppendLine("截图 = " + png);
+            }
+
+            if (_dock != null)
+            {
+                // 互斥验证：底栏选中应当把主界面的选中清掉
+                sb.AppendLine(_dock.SelfTestSelectFirst());
+                await Task.Delay(300);
+                sb.AppendLine($"互斥① 底栏选中后 → 主界面选中数 = {_launcher?.SelfTestSelectedCount}（应为 0）· 底栏有选中 = {_dock.SelfTestHasSelection}（应为 True）");
+                var dpng = Path.Combine(ConfigStore.RootDir, "selftest-dock.png");
+                _dock.SelfTestSnapshot(dpng);
+                sb.AppendLine("底栏截图 = " + dpng);
+
+                // 反向：主界面选中应当把底栏的选中清掉
+                _launcher?.SelfTestSelectFirst();
+                await Task.Delay(300);
+                sb.AppendLine($"互斥② 主界面选中后 → 底栏有选中 = {_dock.SelfTestHasSelection}（应为 False）· 主界面选中数 = {_launcher?.SelfTestSelectedCount}（应为 1）");
+            }
+            else sb.AppendLine("底栏不存在");
+        }
+        catch (Exception ex) { sb.AppendLine("自检异常：" + ex); }
+
+        try
+        {
+            File.WriteAllText(Path.Combine(ConfigStore.RootDir, "selftest-select.log"), sb.ToString());
         }
         catch { }
 

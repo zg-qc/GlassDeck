@@ -1,9 +1,11 @@
-﻿using System.Windows;
+﻿using System.IO;
+using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
 using System.Windows.Input;
 using System.Windows.Interop;
 using System.Windows.Media;
+using System.Windows.Media.Imaging;
 using System.Windows.Shapes;
 using System.Windows.Threading;
 using GlassDeck.Core;
@@ -33,6 +35,10 @@ public partial class DockWindow : Window
     private bool _dragged;
     private Point _dragStart;
 
+    // Dock 选中态：单击只高亮，双击才启动（跟主界面一致）
+    private AppEntry _selApp;
+    private Border _selBox;
+
     public event Action LauncherRequested;
     public event Action SettingsRequested;
 
@@ -54,6 +60,7 @@ public partial class DockWindow : Window
         ComputeSize();
 
         Loaded += OnLoaded;
+        MouseLeftButtonDown += OnBlankMouseDown;   // 点空白 = 取消选中
         MouseLeftButtonDown += OnDragStart;
         MouseMove += OnWindowDragMove;
         MouseLeftButtonUp += OnWindowDragEnd;
@@ -208,6 +215,8 @@ public partial class DockWindow : Window
     {
         ItemHost.Children.Clear();
         _slots.Clear();
+        _selBox = null;
+        _selApp = null;
 
         var d = _cfg.Dock;
         var box = ResolveBox();
@@ -429,15 +438,49 @@ public partial class DockWindow : Window
         };
         container.Children.Add(visual);
 
-        // 按下先记住起点：不动是"打开应用"，拖出去才是"排序 / 拖出取消"
+        // ---- 选中/悬停底板：单击点亮它，双击才是启动 ----
+        var hl = new Border
+        {
+            CornerRadius = new CornerRadius(Math.Max(6, box * 0.24)),
+            Background = Brushes.Transparent,
+            BorderThickness = new Thickness(1),
+            BorderBrush = Brushes.Transparent,
+            IsHitTestVisible = false,
+            Margin = new Thickness(-2)
+        };
+        container.Children.Insert(0, hl);
+
+        container.MouseEnter += (_, _) =>
+        {
+            if (_selApp == app) return;
+            hl.Background = new SolidColorBrush(Color.FromArgb(26, 255, 255, 255));
+        };
+        container.MouseLeave += (_, _) =>
+        {
+            if (_selApp == app) return;
+            hl.Background = Brushes.Transparent;
+        };
+
+        // 按下先记住起点：单击 = 选中，双击 = 打开，拖出去才是"排序 / 拖出取消"
         container.MouseLeftButtonDown += (_, e) =>
         {
             e.Handled = true;
+
+            if (e.ClickCount == 2)
+            {
+                _dragged = true;          // 第二下别再被 up 当成拖动
+                SelectDockApp(app, hl);
+                Launcher.Launch(app);
+                return;
+            }
+
+            SelectDockApp(app, hl);
             _dragStart = e.GetPosition(this);
             _dragged = false;
         };
         container.MouseMove += (_, e) =>
         {
+            if (_dragged) return;         // 双击启动中 / 已经拖过一轮
             if (e.LeftButton != MouseButtonState.Pressed) return;
             var p = e.GetPosition(this);
             if (Math.Abs(p.X - _dragStart.X) < 10 && Math.Abs(p.Y - _dragStart.Y) < 10) return;
@@ -466,8 +509,7 @@ public partial class DockWindow : Window
         container.MouseLeftButtonUp += (_, e) =>
         {
             e.Handled = true;
-            if (!_dragged) Launcher.Launch(app);
-            _dragged = false;
+            _dragged = false;         // 单击不再启动，双击才启动
         };
 
         var menu = new ContextMenu();
@@ -840,6 +882,75 @@ public partial class DockWindow : Window
     private int _dragBaseX, _dragBaseY;
     private Native.POINT _dragCursorFrom;
     private bool _dragMoved;
+
+    private void OnBlankMouseDown(object sender, MouseButtonEventArgs e)
+    {
+        if (e.ChangedButton != MouseButton.Left) return;
+        if (e.Handled) return;            // 点在图标上已经处理过了
+        ClearDockSelection();
+    }
+
+    /// <summary>自检用：选中第一个图标并报告状态（不动鼠标）</summary>
+    internal string SelfTestSelectFirst()
+    {
+        var slot = _slots.FirstOrDefault();
+        if (slot == null) return "Dock 没有图标";
+        if (slot.Container.Children.Count == 0 || slot.Container.Children[0] is not Border hl) return "Dock 底板缺失";
+        SelectDockApp(slot.App, hl);
+        return $"Dock 图标 {_slots.Count} 个 · 选中「{slot.App.Name}」· 底板 A={(hl.Background as SolidColorBrush)?.Color.A}";
+    }
+
+    /// <summary>自检用：底栏当前是否有选中</summary>
+    internal bool SelfTestHasSelection => _selBox != null;
+
+    /// <summary>自检用：把底栏自己渲染成 PNG</summary>
+    internal void SelfTestSnapshot(string path)
+    {
+        try
+        {
+            var dpi = VisualTreeHelper.GetDpi(this);
+            var w = Math.Max(1, (int)Math.Ceiling(ActualWidth * dpi.DpiScaleX));
+            var h = Math.Max(1, (int)Math.Ceiling(ActualHeight * dpi.DpiScaleY));
+            var rtb = new RenderTargetBitmap(w, h, 96 * dpi.DpiScaleX, 96 * dpi.DpiScaleY, PixelFormats.Pbgra32);
+            rtb.Render(this);
+            var enc = new PngBitmapEncoder();
+            enc.Frames.Add(BitmapFrame.Create(rtb));
+            using var fs = File.Create(path);
+            enc.Save(fs);
+        }
+        catch (Exception ex) { ConfigStore.Log("Dock 自检截图失败：" + ex.Message); }
+    }
+
+    private void SelectDockApp(AppEntry app, Border box)
+    {
+        if (_selBox != null && !ReferenceEquals(_selBox, box))
+        {
+            _selBox.Background = Brushes.Transparent;
+            _selBox.BorderBrush = Brushes.Transparent;
+        }
+        _selApp = app;
+        _selBox = box;
+        box.Background = new SolidColorBrush(Color.FromArgb(78, 143, 227, 255));
+        box.BorderBrush = new SolidColorBrush(Color.FromArgb(200, 143, 227, 255));
+        SelectionMade?.Invoke();
+    }
+
+    /// <summary>底栏出现选中时触发，给主界面做互斥</summary>
+    public event Action SelectionMade;
+
+    /// <summary>外部（主界面选中）要求取消底栏的选中</summary>
+    public void ClearSelectionFromOutside() => ClearDockSelection();
+
+    private void ClearDockSelection()
+    {
+        if (_selBox != null)
+        {
+            _selBox.Background = Brushes.Transparent;
+            _selBox.BorderBrush = Brushes.Transparent;
+        }
+        _selApp = null;
+        _selBox = null;
+    }
 
     private void OnDragStart(object sender, MouseButtonEventArgs e)
     {
