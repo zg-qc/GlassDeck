@@ -1,4 +1,5 @@
 using System.IO;
+using System.Net.Http;
 using System.Text.Json;
 using System.Windows;
 using System.Windows.Threading;
@@ -134,6 +135,10 @@ public partial class App : Application
                 // 诊断用自检：打开面板、程序化选中第一个图标、把窗口渲染成 PNG（不动鼠标）
                 if (e.Args.Any(a => string.Equals(a, "--selftest-select", StringComparison.OrdinalIgnoreCase)))
                     _ = RunSelectSelfTestAsync();
+
+                // 诊断用自检：直接用更新检查的网络栈去访问 GitHub（验证 hosts 被改坏时能否兜底）
+                if (e.Args.Any(a => string.Equals(a, "--selftest-net", StringComparison.OrdinalIgnoreCase)))
+                    _ = RunNetSelfTestAsync();
 
                 if (Cfg.Update.AutoCheck)
                 {                    // 不轮询：启动后只查一次，错开 15 秒避免和 Dock 首帧抢资源
@@ -670,6 +675,42 @@ public partial class App : Application
         }
         catch { }
 
+        Shutdown();
+    }
+
+    /// <summary>
+    /// 网络自检：用更新检查同一套 HttpClient（含 GitHubNet 的 IP 兜底）去拉 latest 与 update.json。
+    /// 不弹窗、不动鼠标，结果只写日志。
+    /// </summary>
+    private async Task RunNetSelfTestAsync()
+    {
+        var sb = new System.Text.StringBuilder();
+        sb.AppendLine("网络自检 " + DateTime.Now.ToString("s"));
+        try
+        {
+            using (var c1 = new HttpClient(GitHubNet.CreateHandler()) { Timeout = TimeSpan.FromSeconds(30) })
+            {
+                using var req = new HttpRequestMessage(HttpMethod.Get,
+                    "https://api.github.com/repos/zg-qc/GlassDeck/releases/latest");
+                req.Headers.TryAddWithoutValidation("User-Agent", "GlassDeck/selftest");
+                using var resp = await c1.SendAsync(req);
+                var txt = await resp.Content.ReadAsStringAsync();
+                sb.AppendLine($"api.github.com → HTTP {(int)resp.StatusCode}，{txt.Length} 字节");
+            }
+
+            using (var c2 = new HttpClient(GitHubNet.CreateHandler()) { Timeout = TimeSpan.FromSeconds(30) })
+            {
+                var j = await c2.GetStringAsync("https://github.com/zg-qc/GlassDeck/releases/latest/download/update.json");
+                var head = j.Length > 160 ? j.Substring(0, 160) : j;
+                sb.AppendLine($"github.com/…/update.json → {j.Length} 字节：{head.Replace("\r", " ").Replace("\n", " ")}");
+            }
+
+            sb.AppendLine("结果：走的是更新检查同一条网络栈（详见 app.log 里“网络：”开头的行）");
+        }
+        catch (Exception ex) { sb.AppendLine("自检异常：" + ex); }
+
+        try { File.WriteAllText(Path.Combine(ConfigStore.RootDir, "selftest-net.log"), sb.ToString()); }
+        catch { }
         Shutdown();
     }
 

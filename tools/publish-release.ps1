@@ -8,6 +8,7 @@ param(
     [string[]]$Assets = @(),
     [string]$AssetList = "",
     [switch]$Existing,
+    [switch]$SkipCleanup,
     [switch]$DryRun
 )
 
@@ -81,3 +82,15 @@ foreach ($a in $Assets) {
 }
 
 Write-Host "完成。下载地址：https://github.com/$Repo/releases/tag/$Tag"
+
+# ---- 收尾：清掉旧版本 Release（只留刚发布的这一版） ----
+# 更新器永远只读 latest，旧版本留着只会让仓库列表变乱，所以每次发版自动清理。
+if (-not $SkipCleanup) {
+    Write-Host "== 清理旧版本 Release =="
+    $cleaner = Join-Path $PSScriptRoot "clean-releases.ps1"
+    if (Test-Path $cleaner) {
+        & $cleaner -Repo $Repo -Keep $Version
+    } else {
+        Write-Host "没找到 clean-releases.ps1，跳过清理" -ForegroundColor Yellow
+    }
+}

@@ -83,11 +83,8 @@ public static class UpdateService
     private const string UpdaterName = "GlassDeck.Updater.exe";
     private const string ReadyName = "ready.json";
 
-    private static readonly HttpClient Http = new(new SocketsHttpHandler
-    {
-        ConnectTimeout = TimeSpan.FromSeconds(10),
-        PooledConnectionLifetime = TimeSpan.FromMinutes(5)
-    })
+    // 走 GitHubNet：hosts/DNS 被加速器写坏时自动改用内置的真实 IP 直连（TLS 仍按原域名校验）
+    private static readonly HttpClient Http = new(GitHubNet.CreateHandler())
     {
         Timeout = Timeout.InfiniteTimeSpan
     };
