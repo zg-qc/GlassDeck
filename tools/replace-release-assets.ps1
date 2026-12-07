@@ -28,7 +28,16 @@ $txt = [Text.Encoding]::UTF8.GetString($bytes)
 if ($txt.TrimStart().StartsWith("{")) { $tok = ($txt | ConvertFrom-Json).accessToken } else { $tok = $txt.Trim() }
 
 $hdr = @("-H", "Authorization: Bearer $tok", "-H", "User-Agent: GlassDeck-release", "-H", "Accept: application/vnd.github+json")
-$json = & curl.exe -s @hdr "https://api.github.com/repos/$Repo/releases/tags/$Tag"
+
+# DNS 被加速器改写时改走真实 IP 直连（和程序里的 GitHubNet 一个思路）
+$ApiArgs = @()
+$UpArgs = @()
+$probe = & curl.exe -s -o NUL -w '%{http_code}' --max-time 8 -H "Authorization: Bearer $tok" "https://api.github.com/rate_limit"
+if ("$probe" -notmatch '^[12345]\d\d$') { $ApiArgs = @('--resolve', 'api.github.com:443:20.205.243.168') }
+$probe2 = & curl.exe -s -o NUL -w '%{http_code}' --max-time 8 "https://uploads.github.com/"
+if ("$probe2" -notmatch '^[1-5]\d\d$') { $UpArgs = @('--resolve', 'uploads.github.com:443:20.205.243.161') }
+
+$json = & curl.exe -s @ApiArgs @hdr "https://api.github.com/repos/$Repo/releases/tags/$Tag"
 $rel = $json | ConvertFrom-Json
 if (-not $rel.id) { throw "找不到 Release $Tag" }
 $uploadUrl = ($rel.upload_url -replace "\{.*\}", "")
@@ -39,7 +48,7 @@ foreach ($n in $names) {
     $old = $rel.assets | Where-Object { $_.name -eq (Split-Path -Leaf $n) }
     foreach ($o in @($old)) {
         if (-not $o) { continue }
-        $c = & curl.exe -s -o NUL -w "%{http_code}" @hdr -X DELETE "https://api.github.com/repos/$Repo/releases/assets/$($o.id)"
+        $c = & curl.exe -s -o NUL -w "%{http_code}" @ApiArgs @hdr -X DELETE "https://api.github.com/repos/$Repo/releases/assets/$($o.id)"
         Write-Host ("删除旧资产 " + $o.name + "：HTTP " + $c)
     }
 }
@@ -47,7 +56,7 @@ foreach ($a in $names) {
     if (-not (Test-Path -LiteralPath $a)) { throw "资产不存在：$a" }
     $name = Split-Path -Leaf $a
     $u = $uploadUrl + "?name=" + [uri]::EscapeDataString($name)
-    $c = & curl.exe -s -o NUL -w "%{http_code}" @hdr -H "Content-Type: application/octet-stream" --data-binary "@$a" $u
+    $c = & curl.exe -s -o NUL -w "%{http_code}" @UpArgs @hdr -H "Content-Type: application/octet-stream" --data-binary "@$a" $u
     Write-Host ("上传 " + $name + "：HTTP " + $c)
     if ($c -ne "201") { throw "上传失败：$name" }
 }
