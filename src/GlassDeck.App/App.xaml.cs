@@ -952,6 +952,27 @@ public partial class App : Application
             else sb.AppendLine("没有可探测的固定项");
 
             sb.AppendLine("「移入分组…」可选目标：" + string.Join("、", PanelEdit.EditableGroups(Cfg)));
+
+            var blank = ShellMenu.ProbeDesktop(new List<ShellMenu.OwnItem>
+            {
+                new() { Text = "左移一位" },
+                new() { Text = "右移一位" },
+                new() { Text = "重命名分组…" },
+                new() { Text = "删除分组" },
+                new() {
+                    Text = "新建",
+                    Children = new List<ShellMenu.OwnItem>
+                    {
+                        new() { Text = "文件夹（建在桌面上）" },
+                        new() { Text = "文本文档（建在桌面上）" },
+                        new() { Text = "面板文件夹（空框）" }
+                    }
+                },
+                new() { Text = "取消选择" },
+                new() { Text = "重新识别桌面应用" },
+                new() { Text = "美化设置项" }
+            });
+            sb.AppendLine("空白处原生桌面菜单 = " + blank);
             sb.AppendLine($"菜单里有交互的底栏窗口数 = {(_dock == null ? 0 : 1)}");
         }
         catch (Exception ex) { sb.AppendLine("自检异常：" + ex); }

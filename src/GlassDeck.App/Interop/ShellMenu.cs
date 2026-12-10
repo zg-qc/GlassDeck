@@ -13,7 +13,7 @@ namespace GlassDeck.Interop
     /// </summary>
     internal static class ShellMenu
     {
-        /// <summary>要插到原生菜单顶部的自有项</summary>
+        /// <summary>要追加到原生菜单末尾的自有项（Children 不为空时渲染成子菜单）</summary>
         public sealed class OwnItem
         {
             public string Text = "";
@@ -21,6 +21,10 @@ namespace GlassDeck.Interop
             public bool Separator;
             /// <summary>true 时在它前面补一条分隔线（只在不是第一项时生效）</summary>
             public bool BeginGroup;
+            /// <summary>灰掉（点了没反应）</summary>
+            public bool Enabled = true;
+            /// <summary>子菜单项</summary>
+            public List<OwnItem>? Children;
         }
 
         private const uint CMF_NORMAL = 0x00000000;
@@ -35,6 +39,7 @@ namespace GlassDeck.Interop
         private const uint MF_SEPARATOR = 0x0800;
         private const uint MF_BYPOSITION = 0x0400;
         private const uint MF_GRAYED = 0x0001;
+        private const uint MF_POPUP = 0x0010;
 
         private const int ID_FIRST = 1;          // 系统命令 id 从这里开始
         private const int ID_LAST = 0x6FFF;      // 系统命令 id 上限
@@ -80,17 +85,91 @@ namespace GlassDeck.Interop
                 cmObj = Marshal.GetObjectForIUnknown(cmPtr);
 
                 var cm = (IContextMenu)cmObj;
+                return Present(owner, screenX, screenY, own, cm, out error);
+            }
+            catch (Exception ex)
+            {
+                error = ex.GetType().Name + ": " + ex.Message;
+                Core.ConfigStore.Log("原生菜单：弹出失败 " + ex);
+                return false;
+            }
+            finally
+            {
+                try { if (hook != null && src != null) src.RemoveHook(hook); } catch { }
+                try { if (menu != IntPtr.Zero) DestroyMenu(menu); } catch { }
+                try { if (cmObj != null && Marshal.IsComObject(cmObj)) Marshal.ReleaseComObject(cmObj); } catch { }
+                try { if (folderObj != null && Marshal.IsComObject(folderObj)) Marshal.ReleaseComObject(folderObj); } catch { }
+                try { if (pidl != IntPtr.Zero) ILFree(pidl); } catch { }
+            }
+        }
+
+        /// <summary>
+        /// 为桌面背景弹原生右键菜单（查看/排序/刷新/新建/显示设置/个性化 那一套），
+        /// 自有项追加在末尾。返回 false 时调用方应回退到自绘菜单。
+        /// </summary>
+        public static bool ShowForDesktop(IntPtr owner, int screenX, int screenY,
+                                          IList<OwnItem> own, out string error)
+        {
+            error = "";
+            if (owner == IntPtr.Zero) { error = "窗口句柄为空"; return false; }
+
+            object? folderObj = null;
+            object? cmObj = null;
+            try
+            {
+                var hr = SHGetDesktopFolder(out var psf);
+                if (hr != 0 || psf == IntPtr.Zero)
+                {
+                    error = "SHGetDesktopFolder 失败 hr=0x" + hr.ToString("X8");
+                    return false;
+                }
+                folderObj = Marshal.GetObjectForIUnknown(psf);
+                Marshal.Release(psf);
+                if (folderObj is not IShellFolder folder) { error = "桌面 IShellFolder 转换失败"; return false; }
+
+                var iidMenu = typeof(IContextMenu).GUID;
+                folder.CreateViewObject(owner, ref iidMenu, out var cmPtr);
+                if (cmPtr == IntPtr.Zero) { error = "拿不到桌面 IContextMenu"; return false; }
+                cmObj = Marshal.GetObjectForIUnknown(cmPtr);
+                Marshal.Release(cmPtr);
+
+                return Present(owner, screenX, screenY, own, (IContextMenu)cmObj, out error);
+            }
+            catch (Exception ex)
+            {
+                error = ex.GetType().Name + ": " + ex.Message;
+                Core.ConfigStore.Log("桌面原生菜单：弹出失败 " + ex);
+                return false;
+            }
+            finally
+            {
+                try { if (cmObj != null && Marshal.IsComObject(cmObj)) Marshal.ReleaseComObject(cmObj); } catch { }
+                try { if (folderObj != null && Marshal.IsComObject(folderObj)) Marshal.ReleaseComObject(folderObj); } catch { }
+            }
+        }
+
+        /// <summary>建菜单 → 追加自有项 → 弹出来 → 分发点击（系统项走 InvokeCommand）</summary>
+        private static bool Present(IntPtr owner, int screenX, int screenY,
+                                    IList<OwnItem> own, IContextMenu cm, out string error)
+        {
+            error = "";
+            var menu = IntPtr.Zero;
+            var subs = new List<IntPtr>();
+            HwndSource? src = null;
+            HwndSourceHook? hook = null;
+            try
+            {
                 menu = CreatePopupMenu();
                 if (menu == IntPtr.Zero) { error = "CreatePopupMenu 失败"; return false; }
 
                 var added = cm.QueryContextMenu(menu, 0, ID_FIRST, ID_LAST, CMF_NORMAL | CMF_EXTENDEDVERBS);
                 if (added < 0) { error = "QueryContextMenu 失败 0x" + added.ToString("X8"); return false; }
 
-                var ids = InsertOwnItems(menu, own);
+                var ids = InsertOwnItems(menu, own, subs);
 
                 // 子菜单/自绘项要靠 IContextMenu2/3 处理，否则会空白
-                var cm2 = cmObj as IContextMenu2;
-                var cm3 = cmObj as IContextMenu3;
+                var cm2 = cm as IContextMenu2;
+                var cm3 = cm as IContextMenu3;
                 if (cm2 != null || cm3 != null)
                 {
                     src = HwndSource.FromHwnd(owner);
@@ -154,24 +233,69 @@ namespace GlassDeck.Interop
             catch (Exception ex)
             {
                 error = ex.GetType().Name + ": " + ex.Message;
-                Core.ConfigStore.Log("原生菜单：弹出失败 " + ex);
+                Core.ConfigStore.Log("原生菜单：构建失败 " + ex);
                 return false;
             }
             finally
             {
                 try { if (hook != null && src != null) src.RemoveHook(hook); } catch { }
                 try { if (menu != IntPtr.Zero) DestroyMenu(menu); } catch { }
+                foreach (var s in subs) { try { DestroyMenu(s); } catch { } }
+            }
+        }
+
+        /// <summary>
+        /// 诊断/自检：只构建「桌面背景」菜单并统计项数，不弹出来。
+        /// 用来确认 SHGetDesktopFolder → CreateViewObject 这条链路和自有项插入都正常。
+        /// </summary>
+        public static string ProbeDesktop(IList<OwnItem> own)
+        {
+            object? folderObj = null, cmObj = null;
+            IntPtr menu = IntPtr.Zero;
+            var subs = new List<IntPtr>();
+            try
+            {
+                var hr = SHGetDesktopFolder(out var psf);
+                if (hr != 0 || psf == IntPtr.Zero) return "SHGetDesktopFolder 失败 0x" + hr.ToString("X8");
+                folderObj = Marshal.GetObjectForIUnknown(psf);
+                Marshal.Release(psf);
+                if (folderObj is not IShellFolder folder) return "桌面 IShellFolder 转换失败";
+
+                var iidMenu = typeof(IContextMenu).GUID;
+                folder.CreateViewObject(IntPtr.Zero, ref iidMenu, out var cmPtr);
+                if (cmPtr == IntPtr.Zero) return "拿不到桌面 IContextMenu";
+                cmObj = Marshal.GetObjectForIUnknown(cmPtr);
+                Marshal.Release(cmPtr);
+                if (cmObj is not IContextMenu cm) return "桌面 IContextMenu 转换失败";
+
+                menu = CreatePopupMenu();
+                var added = cm.QueryContextMenu(menu, 0, ID_FIRST, ID_LAST, CMF_NORMAL);
+                if (added < 0) return "QueryContextMenu 失败 0x" + added.ToString("X8");
+
+                var count = GetMenuItemCount(menu);
+                var ids = InsertOwnItems(menu, own, subs);
+                var count2 = GetMenuItemCount(menu);
+                return $"系统桌面菜单 {count} 项（QueryContextMenu 返回 {added}），末尾追加自有项 {ids.Count} 项后共 {count2} 项";
+            }
+            catch (Exception ex)
+            {
+                return ex.GetType().Name + ": " + ex.Message;
+            }
+            finally
+            {
+                try { if (menu != IntPtr.Zero) DestroyMenu(menu); } catch { }
+                foreach (var s in subs) { try { DestroyMenu(s); } catch { } }
                 try { if (cmObj != null && Marshal.IsComObject(cmObj)) Marshal.ReleaseComObject(cmObj); } catch { }
                 try { if (folderObj != null && Marshal.IsComObject(folderObj)) Marshal.ReleaseComObject(folderObj); } catch { }
-                try { if (pidl != IntPtr.Zero) ILFree(pidl); } catch { }
             }
         }
 
         /// <summary>
         /// 把自有项整组追加到菜单末尾（前面补一条分隔线），返回 id → 项 的映射。
         /// 放在最下面：既不打乱系统项的老位置，用户也能固定在同一处找到我们这几项。
+        /// Children 不为空的项渲染成子菜单（子菜单句柄回填到 subs，由调用方统一销毁）。
         /// </summary>
-        private static Dictionary<int, OwnItem> InsertOwnItems(IntPtr menu, IList<OwnItem> own)
+        private static Dictionary<int, OwnItem> InsertOwnItems(IntPtr menu, IList<OwnItem> own, List<IntPtr> subs)
         {
             var map = new Dictionary<int, OwnItem>();
             if (own == null || own.Count == 0) return map;
@@ -185,14 +309,41 @@ namespace GlassDeck.Interop
                 pos++;
             }
 
+            var next = OWN_BASE;
             foreach (var it in own)
             {
                 if (it == null) continue;
-
                 if (it.Separator) continue;   // 自有项之间不要再拆开，保持一整组
 
-                var id = OWN_BASE + map.Count;
-                InsertMenu(menu, (uint)pos, MF_BYPOSITION | MF_STRING, (UIntPtr)(uint)id, it.Text);
+                if (it.Children != null && it.Children.Count > 0)
+                {
+                    var sub = CreatePopupMenu();
+                    if (sub == IntPtr.Zero) continue;
+                    subs.Add(sub);
+
+                    var subPos = 0;
+                    foreach (var child in it.Children)
+                    {
+                        if (child == null) continue;
+                        var cid = next++;
+                        var flags = MF_BYPOSITION | MF_STRING;
+                        if (!child.Enabled) flags |= MF_GRAYED;
+                        InsertMenu(sub, (uint)subPos, flags, (UIntPtr)(uint)cid, child.Text);
+                        map[cid] = child;
+                        subPos++;
+                    }
+
+                    var subFlags = MF_BYPOSITION | MF_POPUP;
+                    if (!it.Enabled) subFlags |= MF_GRAYED;
+                    InsertMenu(menu, (uint)pos, subFlags, (UIntPtr)(uint)sub, it.Text);
+                    pos++;
+                    continue;
+                }
+
+                var id = next++;
+                var f = MF_BYPOSITION | MF_STRING;
+                if (!it.Enabled) f |= MF_GRAYED;
+                InsertMenu(menu, (uint)pos, f, (UIntPtr)(uint)id, it.Text);
                 map[id] = it;
                 pos++;
             }
@@ -229,7 +380,7 @@ namespace GlassDeck.Interop
                 if (added < 0) return "QueryContextMenu 失败 0x" + added.ToString("X8");
 
                 var count = GetMenuItemCount(menu);
-                var ids = InsertOwnItems(menu, own);
+                var ids = InsertOwnItems(menu, own, new List<IntPtr>());
                 var count2 = GetMenuItemCount(menu);
                 return $"系统菜单 {count} 项（QueryContextMenu 返回 {added}），末尾追加自有项 {ids.Count} 项后共 {count2} 项";
             }
@@ -319,6 +470,9 @@ namespace GlassDeck.Interop
 
         [DllImport("shell32.dll", CharSet = CharSet.Unicode)]
         private static extern int SHParseDisplayName(string pszName, IntPtr pbc, out IntPtr ppidl, uint sfgaoIn, out uint psfgaoOut);
+
+        [DllImport("shell32.dll")]
+        private static extern int SHGetDesktopFolder(out IntPtr ppshf);
 
         [DllImport("shell32.dll", CharSet = CharSet.Unicode)]
         private static extern int SHBindToParent(IntPtr pidl, ref Guid riid, out IntPtr ppv, out IntPtr ppidlLast);

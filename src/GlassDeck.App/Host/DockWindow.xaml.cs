@@ -1016,7 +1016,7 @@ public partial class DockWindow : Window
         if (_menuOpen) return;
 
         var menu = new ContextMenu();
-        var miSettings = new MenuItem { Header = "设置" };
+        var miSettings = new MenuItem { Header = "美化设置项" };
         miSettings.Click += (_, _) => SettingsRequested?.Invoke();
         var miHide = new MenuItem { Header = "隐藏 Dock" };
         miHide.Click += (_, _) => HideDock();

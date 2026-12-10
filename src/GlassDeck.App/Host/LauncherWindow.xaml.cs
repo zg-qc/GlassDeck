@@ -2839,9 +2839,24 @@ public partial class LauncherWindow : Window
         }
         if (hit == null || hitTile == null)
         {
-            // 空白处右键：一律弹面板菜单；没框选时「新建文件夹」置灰，
-            // 避免从这条路径建出一个没内容的空框
+            // 空白处右键：优先弹 Windows 原生桌面菜单（查看/排序/刷新/新建/显示设置/个性化），
+            // 我们自己的项追加在菜单最下面，和右键图标的做法保持一致
             e.Handled = true;
+            try
+            {
+                var sp = PointToScreen(p);
+                var hwnd = new WindowInteropHelper(this).Handle;
+                if (ShellMenu.ShowForDesktop(hwnd, (int)sp.X, (int)sp.Y, BuildBlankShellItems(), out var err))
+                {
+                    ConfigStore.Log("原生桌面右键");
+                    return;
+                }
+                ConfigStore.Log("原生桌面右键失败，退回自绘菜单：" + err);
+            }
+            catch (Exception ex)
+            {
+                ConfigStore.Log("原生桌面右键异常，退回自绘菜单：" + ex.Message);
+            }
             ShowMenuAt(p, BuildBlankMenu());
             return;
         }
@@ -3003,6 +3018,59 @@ public partial class LauncherWindow : Window
         ConfigStore.Log($"弹出菜单：{menu.Items.Count} 项 @{at.X:0},{at.Y:0}");
     }
 
+    /// <summary>空白处右键时追加到 Windows 原生桌面菜单最下面的自有项</summary>
+    private List<ShellMenu.OwnItem> BuildBlankShellItems()
+    {
+        var list = new List<ShellMenu.OwnItem>();
+        var targets = _selected.ToList();
+        var viewGroup = TargetGroupForCurrentView();
+        var custom = !string.IsNullOrWhiteSpace(viewGroup) &&
+                     !string.Equals(viewGroup, AppGrouper.Ungrouped, StringComparison.OrdinalIgnoreCase);
+
+        // 站在某个自定义分组的视图里 = 管这个分组（跟右键那个分组胶囊一样）
+        if (custom)
+        {
+            var g = viewGroup;
+            list.Add(new ShellMenu.OwnItem { Text = "左移一位", Click = () => NudgeGroup(g, -1) });
+            list.Add(new ShellMenu.OwnItem { Text = "右移一位", Click = () => NudgeGroup(g, +1) });
+            list.Add(new ShellMenu.OwnItem { Text = "重命名分组…", Click = () => RenameGroup(g) });
+            list.Add(new ShellMenu.OwnItem { Text = "删除分组", Click = () => DeleteGroup(g) });
+        }
+
+        list.Add(new ShellMenu.OwnItem
+        {
+            Text = "新建",
+            Children = new List<ShellMenu.OwnItem>
+            {
+                new ShellMenu.OwnItem { Text = "文件夹（建在桌面上）", Click = () => CreateOnDesktop(true) },
+                new ShellMenu.OwnItem { Text = "文本文档（建在桌面上）", Click = () => CreateOnDesktop(false) },
+                new ShellMenu.OwnItem { Text = "面板文件夹（空框）", Click = () => CreateEmptyFolder() }
+            }
+        });
+
+        if (targets.Count >= 2)
+        {
+            var take = targets.ToList();
+            var group = custom ? viewGroup : (_groupOf.TryGetValue(take[0], out var gg) ? gg : null);
+            list.Add(new ShellMenu.OwnItem
+            {
+                Text = $"用框选的 {take.Count} 个图标建文件夹",
+                Click = () => CreateFolderFromSelection(take, group)
+            });
+        }
+
+        list.Add(new ShellMenu.OwnItem
+        {
+            Text = targets.Count > 0 ? $"取消选择（{targets.Count}）" : "取消选择",
+            Enabled = targets.Count > 0,
+            Click = () => ClearSelection()
+        });
+        list.Add(new ShellMenu.OwnItem { Text = "重新识别桌面应用", Click = () => { _onRefresh?.Invoke(); ClosePanel(); } });
+        list.Add(new ShellMenu.OwnItem { Text = "美化设置项", Click = () => _onSettings?.Invoke() });
+
+        return list;
+    }
+
     /// <summary>空白处右键菜单：新建文件夹（空框）/ 取消选择 / 刷新 / 设置</summary>
     private ContextMenu BuildBlankMenu()
     {
@@ -3032,6 +3100,15 @@ public partial class LauncherWindow : Window
             menu.Items.Add(Sep());
         }
 
+        // 真在桌面上建东西：建完直接落在当前分组，「全部」里自然也能看到，不再弹分组询问
+        var miNew = new MenuItem { Header = "新建" };
+        var miNewFolder = new MenuItem { Header = "文件夹（建在桌面上）" };
+        miNewFolder.Click += (_, _) => CreateOnDesktop(true);
+        var miNewText = new MenuItem { Header = "文本文档（建在桌面上）" };
+        miNewText.Click += (_, _) => CreateOnDesktop(false);
+        miNew.Items.Add(miNewFolder);
+        miNew.Items.Add(miNewText);
+
         var miFolder = new MenuItem
         {
             Header = targets.Count >= 2 ? $"用框选的 {targets.Count} 个图标建文件夹" : "新建文件夹"
@@ -3058,9 +3135,10 @@ public partial class LauncherWindow : Window
         var miRefresh = new MenuItem { Header = "重新识别桌面应用" };
         miRefresh.Click += (_, _) => { _onRefresh?.Invoke(); ClosePanel(); };
 
-        var miSettings = new MenuItem { Header = "设置" };
+        var miSettings = new MenuItem { Header = "美化设置项" };
         miSettings.Click += (_, _) => { _onSettings?.Invoke(); };
 
+        menu.Items.Add(miNew);
         menu.Items.Add(miFolder);
         menu.Items.Add(miClear);
         menu.Items.Add(Sep());
@@ -3101,6 +3179,55 @@ public partial class LauncherWindow : Window
         catch (Exception ex)
         {
             ConfigStore.Log("系统桌面菜单失败 " + ex.Message);
+        }
+    }
+
+    /// <summary>
+    /// 右键「新建」：真的在桌面上建一个空文件夹 / 空文本文档，
+    /// 建完直接归到当前分组（在「全部」里也照样能看到），所以不再弹「放进哪个分组」。
+    /// </summary>
+    private void CreateOnDesktop(bool asFolder)
+    {
+        try
+        {
+            var dir = Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory);
+            if (!Directory.Exists(dir)) { ToastNote("找不到桌面目录"); return; }
+
+            var baseName = asFolder ? "新建文件夹" : "新建文本文档";
+            var ext = asFolder ? "" : ".txt";
+            var path = Path.Combine(dir, baseName + ext);
+            for (var i = 2; File.Exists(path) || Directory.Exists(path); i++)
+                path = Path.Combine(dir, $"{baseName} ({i}){ext}");
+
+            if (asFolder) Directory.CreateDirectory(path);
+            else File.WriteAllText(path, "", new System.Text.UTF8Encoding(false));
+
+            var entry = AppScanner.FromFile(path);
+            if (entry == null) { ToastNote("已经建好，但这种类型面板不收"); return; }
+            entry.SourcePath = path;
+            if (!_cfg.Apps.Any(a => string.Equals(a.Identity, entry.Identity, StringComparison.OrdinalIgnoreCase)))
+                _cfg.Apps.Add(entry);
+
+            var group = TargetGroupForCurrentView();
+            if (!string.IsNullOrWhiteSpace(group))
+            {
+                AppGrouper.EnsureGroup(_cfg, group);
+                AppGrouper.SetGroup(_cfg, entry, group);
+            }
+
+            ConfigStore.Save(_cfg);
+            ConfigStore.Log($"桌面新建：{path} → {entry.Name}（分组：{(string.IsNullOrWhiteSpace(group) ? "自动判定" : group)}）");
+            _onDockChanged?.Invoke();
+            SplitApps();
+            ApplyFilter();
+            SelectOnly(entry);
+        }
+        catch (Exception ex)
+        {
+            ConfigStore.Log("桌面新建失败：" + ex.Message);
+            _dialogOpen = true;
+            GlassDialog.Info(this, "新建失败", ex.Message);
+            _dialogOpen = false;
         }
     }
 
