@@ -82,14 +82,9 @@ public partial class SettingsWindow : Window
         // 快捷键捕获：点一下框 → 整窗接管键盘 → 直接按组合键即保存
         HotkeyDesktopShell.MouseLeftButtonDown += (_, e) => { e.Handled = true; StartCapture("desktop"); };
         HotkeyTaskbarShell.MouseLeftButtonDown += (_, e) => { e.Handled = true; StartCapture("taskbar"); };
-        HotkeyClearBtn.Click += (_, _) =>
-        {
-            _cfg.Hotkeys.HideDesktopIcons = "";
-            _cfg.Hotkeys.HideTaskbar = "";
-            PaintHotkeyText(HotkeyDesktopText, "");
-            PaintHotkeyText(HotkeyTaskbarText, "");
-            ApplyHotkeys();
-        };
+        HotkeyClearBtn.Click += (_, _) => ClearHotkey(null);      // null = 两个都清
+        HotkeyDesktopClear.Click += (_, _) => ClearHotkey("desktop");
+        HotkeyTaskbarClear.Click += (_, _) => ClearHotkey("taskbar");
         CloseBtn.Click += (_, _) => Close();
         DoneBtn.Click += (_, _) => Close();
         ResetBtn.Click += (_, _) => ResetDefaults();
@@ -257,6 +252,16 @@ public partial class SettingsWindow : Window
             return;
         }
 
+        // 捕获状态下按 Delete / Backspace = 只清掉这一个
+        if ((e.Key == Key.Delete || e.Key == Key.Back) && Keyboard.Modifiers == ModifierKeys.None)
+        {
+            var t = _capture;
+            _capture = null;
+            StartCaptureDone();
+            ClearHotkey(t);
+            return;
+        }
+
         var text = Hotkeys.Format(e);
         if (text == null) return;          // 还在按修饰键
 
@@ -273,6 +278,24 @@ public partial class SettingsWindow : Window
         _capture = null;
         StartCaptureDone();
         ApplyHotkeys();
+    }
+
+    /// <summary>清除快捷键：target = desktop / taskbar，传 null 则两个一起清</summary>
+    private void ClearHotkey(string target)
+    {
+        var desktop = target == null || target == "desktop";
+        var taskbar = target == null || target == "taskbar";
+
+        if (desktop) _cfg.Hotkeys.HideDesktopIcons = "";
+        if (taskbar) _cfg.Hotkeys.HideTaskbar = "";
+
+        PaintHotkeyText(HotkeyDesktopText, _cfg.Hotkeys.HideDesktopIcons);
+        PaintHotkeyText(HotkeyTaskbarText, _cfg.Hotkeys.HideTaskbar);
+
+        _capture = null;
+        StartCaptureDone();
+        ApplyHotkeys();
+        ConfigStore.Log(target == null ? "快捷键：两个都清除" : $"快捷键：清除 {target}（另一个保留）");
     }
 
     private void StartCaptureDone()

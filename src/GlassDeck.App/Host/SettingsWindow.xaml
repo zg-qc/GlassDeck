@@ -205,27 +205,39 @@
 
                         <Grid Margin="0,8,0,0">
                             <TextBlock Text="隐藏 / 显示桌面图标" Style="{StaticResource RowLabel}" FontSize="12.5"/>
-                            <Border x:Name="HotkeyDesktopShell" HorizontalAlignment="Right" Tag="nodrag"
-                                    Background="#1FFFFFFF" CornerRadius="8" BorderThickness="1"
-                                    BorderBrush="#2EFFFFFF" Padding="12,5" MinWidth="146" Cursor="Hand"
-                                    ToolTip="点一下，然后直接按组合键">
-                                <TextBlock x:Name="HotkeyDesktopText" Text="Ctrl+Alt+D" FontSize="12.5"
-                                           Foreground="#E6FFFFFF" HorizontalAlignment="Center"/>
-                            </Border>
+                            <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+                                <Button x:Name="HotkeyDesktopClear" Content="清除"
+                                        Style="{StaticResource FlatButton}" FontSize="11.5"
+                                        Padding="10,4" Margin="0,0,8,0" VerticalAlignment="Center"
+                                        Tag="nodrag" ToolTip="只清除这一个快捷键"/>
+                                <Border x:Name="HotkeyDesktopShell" Tag="nodrag"
+                                        Background="#1FFFFFFF" CornerRadius="8" BorderThickness="1"
+                                        BorderBrush="#2EFFFFFF" Padding="12,5" MinWidth="146" Cursor="Hand"
+                                        ToolTip="点一下，然后直接按组合键">
+                                    <TextBlock x:Name="HotkeyDesktopText" Text="Ctrl+Alt+D" FontSize="12.5"
+                                               Foreground="#E6FFFFFF" HorizontalAlignment="Center"/>
+                                </Border>
+                            </StackPanel>
                         </Grid>
 
                         <Grid Margin="0,10,0,0">
                             <TextBlock Text="隐藏 / 显示任务栏" Style="{StaticResource RowLabel}" FontSize="12.5"/>
-                            <Border x:Name="HotkeyTaskbarShell" HorizontalAlignment="Right" Tag="nodrag"
-                                    Background="#1FFFFFFF" CornerRadius="8" BorderThickness="1"
-                                    BorderBrush="#2EFFFFFF" Padding="12,5" MinWidth="146" Cursor="Hand"
-                                    ToolTip="点一下，然后直接按组合键">
-                                <TextBlock x:Name="HotkeyTaskbarText" Text="Ctrl+Alt+T" FontSize="12.5"
-                                           Foreground="#E6FFFFFF" HorizontalAlignment="Center"/>
-                            </Border>
+                            <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+                                <Button x:Name="HotkeyTaskbarClear" Content="清除"
+                                        Style="{StaticResource FlatButton}" FontSize="11.5"
+                                        Padding="10,4" Margin="0,0,8,0" VerticalAlignment="Center"
+                                        Tag="nodrag" ToolTip="只清除这一个快捷键"/>
+                                <Border x:Name="HotkeyTaskbarShell" Tag="nodrag"
+                                        Background="#1FFFFFFF" CornerRadius="8" BorderThickness="1"
+                                        BorderBrush="#2EFFFFFF" Padding="12,5" MinWidth="146" Cursor="Hand"
+                                        ToolTip="点一下，然后直接按组合键">
+                                    <TextBlock x:Name="HotkeyTaskbarText" Text="Ctrl+Alt+T" FontSize="12.5"
+                                               Foreground="#E6FFFFFF" HorizontalAlignment="Center"/>
+                                </Border>
+                            </StackPanel>
                         </Grid>
 
-                        <Button x:Name="HotkeyClearBtn" Content="清除这两个快捷键"
+                        <Button x:Name="HotkeyClearBtn" Content="全部清除"
                                 Style="{StaticResource FlatButton}" HorizontalAlignment="Left"
                                 Margin="0,12,0,0" FontSize="12" Padding="12,6"/>
                     </StackPanel>
