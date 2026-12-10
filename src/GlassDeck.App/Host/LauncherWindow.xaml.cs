@@ -738,22 +738,26 @@ public partial class LauncherWindow : Window
             };
         }
 
-        // 分组胶囊的右键菜单：左移 / 右移 / 删除（「系统工具」只能挪位置、不能删，「全部」「未分组」没这些）
-        if ((isGroup && !isUngrouped) || isSystem)
+        // 分组胶囊的右键菜单：左移 / 右移 / 重命名 / 删除（「系统工具」只能挪位置、不能删）
+        // 「未分组」不是真分组，但也必须有自己的一份菜单，否则右键会落到底下的面板菜单上。
+        if (isGroup || isSystem)
         {
             var name = isSystem ? AppScanner.GroupSystem : key.Substring(2);
             var menu = new ContextMenu();
-            var miLeft = new MenuItem { Header = "左移一位" };
-            miLeft.Click += (_, _) => NudgeGroup(name, -1);
-            var miRight = new MenuItem { Header = "右移一位" };
-            miRight.Click += (_, _) => NudgeGroup(name, +1);
-            menu.Items.Add(miLeft);
-            menu.Items.Add(miRight);
-            menu.Items.Add(Sep());
+            if (!isUngrouped)
+            {
+                var miLeft = new MenuItem { Header = "左移一位" };
+                miLeft.Click += (_, _) => NudgeGroup(name, -1);
+                var miRight = new MenuItem { Header = "右移一位" };
+                miRight.Click += (_, _) => NudgeGroup(name, +1);
+                menu.Items.Add(miLeft);
+                menu.Items.Add(miRight);
+                menu.Items.Add(Sep());
+            }
             var miNewGroup = new MenuItem { Header = "新建分组…" };
             miNewGroup.Click += (_, _) => CreateNewGroup();
             menu.Items.Add(miNewGroup);
-            if (!isSystem)
+            if (!isSystem && !isUngrouped)
             {
                 var miRename = new MenuItem { Header = "重命名分组" };
                 miRename.Click += (_, _) => RenameGroup(name);
@@ -766,7 +770,9 @@ public partial class LauncherWindow : Window
             GuardMenu(menu);
             _chipMenus[chip] = menu;      // 交给窗口层统一弹，别用 WPF 自带的 ContextMenu（会被空白右键抢）
 
-            // 按住拖动可以换位置
+            // 按住拖动可以换位置（「未分组」是虚空分组，没有位置可换，不给拖）
+            if (!isUngrouped)
+            {
             var downOnChip = false;
             Point start = default;
             chip.PreviewMouseLeftButtonDown += (_, e) =>
@@ -792,6 +798,7 @@ public partial class LauncherWindow : Window
                     DragBus.End();
                 }
             };
+            }
         }
 
         ChipPanel.Children.Add(chip);
@@ -2899,7 +2906,28 @@ public partial class LauncherWindow : Window
             Click = () => DeleteApps(new List<AppEntry> { app })
         });
 
+        // 打开文件所在位置：文件夹直接进它本身，文件在资源管理器里选中它。
+        // 自己加一项的理由：Windows 原生菜单只对快捷方式给"打开文件位置"，
+        // 普通文件 / 文件夹 / exe 都没有，补齐后每种图标右键表现一致。
+        if (HasRealPath(app))
+        {
+            list.Add(new ShellMenu.OwnItem
+            {
+                Text = "打开文件所在位置",
+                Click = () => Launcher.OpenFileLocation(app)
+            });
+        }
+
         return list;
+    }
+
+    /// <summary>能不能在资源管理器里定位（UWP、纯 shell 项、无路径的都不行）</summary>
+    private static bool HasRealPath(AppEntry app)
+    {
+        var p = app?.Path;
+        if (string.IsNullOrWhiteSpace(p)) return false;
+        if (p.StartsWith("shell:", StringComparison.OrdinalIgnoreCase)) return false;
+        return Directory.Exists(p) || File.Exists(p);
     }
 
     /// <summary>原生菜单里点「移入分组…」：再弹一个只有分组列表的小菜单</summary>
@@ -2940,7 +2968,7 @@ public partial class LauncherWindow : Window
         menu.Items.Add(miPin);
         menu.Items.Add(miGroup);
         menu.Items.Add(Sep());
-        menu.Items.Add(miLoc);
+        if (HasRealPath(app)) menu.Items.Add(miLoc);
         menu.Items.Add(miDelete);
 
         // 已经在文件夹里：给一条"拿出来"的出口

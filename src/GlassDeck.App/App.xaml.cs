@@ -45,6 +45,7 @@ public partial class App : Application
         ConfigStore.EnsureFolders();
         Cfg = ConfigStore.Load();
         ConfigStore.Log($"启动 v{Core.UpdateService.CurrentVersion} startup={startupMode}");
+        PruneMissingDesktopEntries();
 
         // 全局快捷键独立于窗口：Dock/面板都没开的时候也能用
         try { Hotkeys.Start(Cfg); }
@@ -208,6 +209,37 @@ public partial class App : Application
             catch { }
         };
         once.Start();
+    }
+
+    /// <summary>
+    /// 启动清理：桌面上的原件早就不在了（程序没开着的时候被删掉/改名掉），
+    /// 面板里残留的那条要一起清掉，否则右键连 Windows 原生菜单都构建不出来。
+    /// </summary>
+    private void PruneMissingDesktopEntries()
+    {
+        try
+        {
+            if (Cfg?.Apps == null || Cfg.Apps.Count == 0) return;
+
+            var dead = Cfg.Apps.Where(a =>
+            {
+                if (!string.Equals(a.Source, "desktop", StringComparison.OrdinalIgnoreCase)) return false;
+                var watch = !string.IsNullOrWhiteSpace(a.SourcePath) ? a.SourcePath : a.Path;
+                if (string.IsNullOrWhiteSpace(watch)) return false;
+                if (watch.StartsWith("shell:", StringComparison.OrdinalIgnoreCase)) return false;
+                return !File.Exists(watch) && !Directory.Exists(watch);
+            }).ToList();
+
+            if (dead.Count == 0) return;
+
+            PanelEdit.RemoveApps(Cfg, dead);
+            ConfigStore.Save(Cfg);
+            ConfigStore.Log($"启动清理：桌面已不存在，移除 {dead.Count} 项（{string.Join("、", dead.Select(x => x.Name))}）");
+        }
+        catch (Exception ex)
+        {
+            ConfigStore.Log("启动清理失败：" + ex.Message);
+        }
     }
 
     private void EnsureApps()

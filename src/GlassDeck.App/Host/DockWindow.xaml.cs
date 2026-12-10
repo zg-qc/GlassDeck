@@ -1093,13 +1093,31 @@ public partial class DockWindow : Window
         ShowMenuAt(e.GetPosition(this), BuildAppMenu(app));
     }
 
-    /// <summary>追加到原生菜单末尾的三项：顺序与主界面一致，只是首项换成"从 Dock 移除"</summary>
-    private List<ShellMenu.OwnItem> BuildOwnShellItems(AppEntry app) => new()
+    /// <summary>追加到原生菜单末尾：顺序与主界面一致，只是首项换成"从 Dock 移除"</summary>
+    private List<ShellMenu.OwnItem> BuildOwnShellItems(AppEntry app)
     {
-        new ShellMenu.OwnItem { Text = "从 Dock 移除", Click = () => UnpinApp(app) },
-        new ShellMenu.OwnItem { Text = "移入分组…", Click = () => ShowGroupMenuFor(app) },
-        new ShellMenu.OwnItem { Text = "从面板移除（不删文件）", Click = () => RemoveFromPanel(app) }
-    };
+        var list = new List<ShellMenu.OwnItem>
+        {
+            new ShellMenu.OwnItem { Text = "从 Dock 移除", Click = () => UnpinApp(app) },
+            new ShellMenu.OwnItem { Text = "移入分组…", Click = () => ShowGroupMenuFor(app) },
+            new ShellMenu.OwnItem { Text = "从面板移除（不删文件）", Click = () => RemoveFromPanel(app) }
+        };
+
+        // 跟主界面一致：能定位到资源管理器就补一项，UWP / 无真实路径的不显示
+        var p = app?.Path;
+        if (!string.IsNullOrWhiteSpace(p) &&
+            !p.StartsWith("shell:", StringComparison.OrdinalIgnoreCase) &&
+            (File.Exists(p) || Directory.Exists(p)))
+        {
+            list.Add(new ShellMenu.OwnItem
+            {
+                Text = "打开文件所在位置",
+                Click = () => Launcher.OpenFileLocation(app)
+            });
+        }
+
+        return list;
+    }
 
     /// <summary>自绘兜底菜单（UWP / 原生菜单失败时）：内容与原生菜单末尾那几项对齐</summary>
     private ContextMenu BuildAppMenu(AppEntry app)
@@ -1117,12 +1135,18 @@ public partial class DockWindow : Window
 
         var miLoc = new MenuItem { Header = "打开文件所在位置" };
         miLoc.Click += (_, _) => Launcher.OpenFileLocation(app);
+        var canLocate = !string.IsNullOrWhiteSpace(app.Path) &&
+                        !app.Path.StartsWith("shell:", StringComparison.OrdinalIgnoreCase) &&
+                        (File.Exists(app.Path) || Directory.Exists(app.Path));
 
         menu.Items.Add(miUnpin);
         menu.Items.Add(miGroup);
         menu.Items.Add(miRemove);
-        menu.Items.Add(Sep());
-        menu.Items.Add(miLoc);
+        if (canLocate)
+        {
+            menu.Items.Add(Sep());
+            menu.Items.Add(miLoc);
+        }
         return menu;
     }
 

@@ -20,6 +20,7 @@ param(
     [switch]$SkipInno,
     [string]$OldZip = "",
     [string]$Notes = "",
+    [string]$NotesFile = "",
     [string]$Dotnet = "D:\GlassDeck\.tools\dotnet8\dotnet.exe"
 )
 
@@ -33,6 +34,11 @@ $appDir = Join-Path $dist "app"
 if (-not (Test-Path $Dotnet)) { $Dotnet = "dotnet" }
 if ([string]::IsNullOrWhiteSpace($Tag)) { $Tag = "v$Version" }
 if ([string]::IsNullOrWhiteSpace($Notes)) { $Notes = "GlassDeck $Version" }
+# 中文说明走命令行容易丢编码，允许从 UTF-8 文件读（优先）
+if (-not [string]::IsNullOrWhiteSpace($NotesFile)) {
+    if (-not (Test-Path -LiteralPath $NotesFile)) { throw "说明文件不存在：$NotesFile" }
+    $Notes = [IO.File]::ReadAllText((Resolve-Path -LiteralPath $NotesFile).Path, [Text.Encoding]::UTF8).TrimEnd()
+}
 
 $scMode = if ($SelfContained) { "true" } else { "false" }
 
