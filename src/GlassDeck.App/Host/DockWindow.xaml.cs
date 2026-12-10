@@ -34,6 +34,8 @@ public partial class DockWindow : Window
     private bool _dropHandled;
     private bool _dragged;
     private Point _dragStart;
+    /// <summary>菜单已经弹着：别再被空白处右键 / 拖窗处理器抢一次</summary>
+    private bool _menuOpen;
 
     // Dock 选中态：单击只高亮，双击才启动（跟主界面一致）
     private AppEntry _selApp;
@@ -41,6 +43,8 @@ public partial class DockWindow : Window
 
     public event Action LauncherRequested;
     public event Action SettingsRequested;
+    /// <summary>底栏改了配置（取消固定 / 换分组 / 删图标）：让主界面跟着刷新</summary>
+    public event Action ConfigChanged;
 
     public DockWindow(Settings cfg)
     {
@@ -512,19 +516,13 @@ public partial class DockWindow : Window
             _dragged = false;         // 单击不再启动，双击才启动
         };
 
-        var menu = new ContextMenu();
-        var miRemove = new MenuItem { Header = "从 Dock 移除" };
-        miRemove.Click += (_, _) =>
+        // 右键跟主界面一致：先弹 Windows 原装菜单（打开方式 / 发送到 / 属性…），
+        // 我们自己的几项固定追加在末尾；UWP 或没有真实路径的图标退回自绘菜单。
+        container.MouseRightButtonUp += (_, e) =>
         {
-            app.Pinned = false;
-            ConfigStore.Save(_cfg);
-            BuildContent();
+            e.Handled = true;
+            OpenAppMenu(app, container, e);
         };
-        var miOpen = new MenuItem { Header = "打开文件所在位置" };
-        miOpen.Click += (_, _) => Launcher.OpenFileLocation(app);
-        menu.Items.Add(miRemove);
-        menu.Items.Add(miOpen);
-        container.ContextMenu = menu;
 
         _slots.Add(new IconSlot { App = app, Container = container, Scale = scale });
         return container;
@@ -1012,6 +1010,8 @@ public partial class DockWindow : Window
 
     private void OnBlankRightClick(object sender, MouseButtonEventArgs e)
     {
+        if (_menuOpen) return;
+
         var menu = new ContextMenu();
         var miSettings = new MenuItem { Header = "设置" };
         miSettings.Click += (_, _) => SettingsRequested?.Invoke();
@@ -1023,6 +1023,7 @@ public partial class DockWindow : Window
         menu.Items.Add(miHide);
         menu.Items.Add(Sep());
         menu.Items.Add(miExit);
+        GuardMenu(menu);
         menu.IsOpen = true;
     }
 
@@ -1031,4 +1032,189 @@ public partial class DockWindow : Window
     {
         Style = (Style)Application.Current.Resources["MenuSeparator"]
     };
+
+    // ---------------- 图标右键：与主界面同一套（原生菜单 + 自有项） ----------------
+
+    /// <summary>
+    /// 右键一个 Dock 图标。有真实路径（非 UWP）就弹 Windows 原装菜单，
+    /// 自有项追加在末尾；拿不到就退回自绘菜单，绝不出现"右键没反应"。
+    /// </summary>
+    private void OpenAppMenu(AppEntry app, FrameworkElement host, MouseButtonEventArgs e)
+    {
+        if (_menuOpen) return;
+
+        var hasPath = !string.IsNullOrWhiteSpace(app.Path) &&
+                      !string.Equals(app.Source, "uwp", StringComparison.OrdinalIgnoreCase);
+
+        if (hasPath)
+        {
+            var hwnd = new WindowInteropHelper(this).Handle;
+            var oldStyle = IntPtr.Zero;
+            var styleChanged = false;
+            try
+            {
+                var sp = host.PointToScreen(e.GetPosition(host));
+
+                // 底栏平时带 WS_EX_NOACTIVATE（点它不抢前台）。原生菜单必须由前台窗口拥有，
+                // 否则菜单会"弹出来就自己关"。所以只在弹菜单这一小会儿去掉该样式，弹完立刻还回去。
+                oldStyle = Native.GetWindowLongPtr(hwnd, Native.GWL_EXSTYLE);
+                var style = oldStyle.ToInt64();
+                if (oldStyle != IntPtr.Zero && (style & Native.WS_EX_NOACTIVATE) != 0)
+                {
+                    Native.SetWindowLongPtr(hwnd, Native.GWL_EXSTYLE, new IntPtr(style & ~Native.WS_EX_NOACTIVATE));
+                    styleChanged = true;
+                }
+                try { Native.SetForegroundWindow(hwnd); } catch { }
+
+                if (ShellMenu.ShowForPath(hwnd, app.Path, (int)sp.X, (int)sp.Y,
+                                          BuildOwnShellItems(app), out var err))
+                {
+                    ConfigStore.Log($"底栏原生右键：{app.Name}");
+                    return;
+                }
+                ConfigStore.Log("底栏原生右键失败，退回自绘菜单：" + err);
+            }
+            catch (Exception ex)
+            {
+                ConfigStore.Log("底栏原生右键异常，退回自绘菜单：" + ex.Message);
+            }
+            finally
+            {
+                if (styleChanged)
+                {
+                    try { Native.SetWindowLongPtr(hwnd, Native.GWL_EXSTYLE, oldStyle); } catch { }
+                }
+            }
+        }
+
+        ShowMenuAt(e.GetPosition(this), BuildAppMenu(app));
+    }
+
+    /// <summary>追加到原生菜单末尾的三项：顺序与主界面一致，只是首项换成"从 Dock 移除"</summary>
+    private List<ShellMenu.OwnItem> BuildOwnShellItems(AppEntry app) => new()
+    {
+        new ShellMenu.OwnItem { Text = "从 Dock 移除", Click = () => UnpinApp(app) },
+        new ShellMenu.OwnItem { Text = "移入分组…", Click = () => ShowGroupMenuFor(app) },
+        new ShellMenu.OwnItem { Text = "从面板移除（不删文件）", Click = () => RemoveFromPanel(app) }
+    };
+
+    /// <summary>自绘兜底菜单（UWP / 原生菜单失败时）：内容与原生菜单末尾那几项对齐</summary>
+    private ContextMenu BuildAppMenu(AppEntry app)
+    {
+        var menu = new ContextMenu();
+
+        var miUnpin = new MenuItem { Header = "从 Dock 移除" };
+        miUnpin.Click += (_, _) => UnpinApp(app);
+
+        var miGroup = new MenuItem { Header = "移入分组…" };
+        miGroup.Items.Add(BuildGroupSubmenu(app));      // 悬停即展开，跟主界面一样少点一次
+
+        var miRemove = new MenuItem { Header = "从面板移除（不删文件）" };
+        miRemove.Click += (_, _) => RemoveFromPanel(app);
+
+        var miLoc = new MenuItem { Header = "打开文件所在位置" };
+        miLoc.Click += (_, _) => Launcher.OpenFileLocation(app);
+
+        menu.Items.Add(miUnpin);
+        menu.Items.Add(miGroup);
+        menu.Items.Add(miRemove);
+        menu.Items.Add(Sep());
+        menu.Items.Add(miLoc);
+        return menu;
+    }
+
+    private void ShowMenuAt(Point at, ContextMenu menu)
+    {
+        _menuOpen = true;
+        menu.PlacementTarget = this;
+        menu.Placement = System.Windows.Controls.Primitives.PlacementMode.RelativePoint;
+        menu.PlacementRectangle = new Rect(at.X, at.Y, 0, 0);
+        menu.HorizontalOffset = 2;
+        menu.VerticalOffset = 2;
+        GuardMenu(menu);
+        menu.IsOpen = true;
+        ConfigStore.Log($"底栏菜单：{menu.Items.Count} 项 @{at.X:0},{at.Y:0}");
+    }
+
+    private void GuardMenu(ContextMenu m)
+    {
+        m.Opened += (_, _) => _menuOpen = true;
+        m.Closed += (_, _) => _menuOpen = false;
+    }
+
+    /// <summary>「移入分组…」：跟主界面同一个分组名单（PanelEdit），只是由底栏弹</summary>
+    private void ShowGroupMenuFor(AppEntry app)
+    {
+        try
+        {
+            var m = new ContextMenu { PlacementTarget = this, Placement = PlacementMode.MousePoint };
+            m.Items.Add(BuildGroupSubmenu(app));
+            GuardMenu(m);
+            m.IsOpen = true;
+        }
+        catch (Exception ex) { ConfigStore.Log("底栏移入分组菜单失败 " + ex.Message); }
+    }
+
+    private MenuItem BuildGroupSubmenu(AppEntry app)
+    {
+        var targets = new List<AppEntry> { app };
+        var root = new MenuItem { Header = "选择目标分组" };
+
+        foreach (var g in PanelEdit.EditableGroups(_cfg))
+        {
+            var name = g;
+            var mi = new MenuItem { Header = name };
+            mi.Click += (_, _) => AssignGroup(targets, name);
+            root.Items.Add(mi);
+        }
+
+        var miNew = new MenuItem { Header = "新建分组…" };
+        miNew.Click += (_, _) =>
+        {
+            var name = TextPrompt.Ask(null, "新建分组", "给分组起个名字，这个图标会一起移进去");
+            if (string.IsNullOrWhiteSpace(name)) return;
+            AppGrouper.EnsureGroup(_cfg, name);
+            AssignGroup(targets, name.Trim());
+        };
+        root.Items.Add(miNew);
+
+        var miAuto = new MenuItem { Header = "恢复自动判定" };
+        miAuto.Click += (_, _) => AssignGroup(targets, null);
+        root.Items.Add(miAuto);
+
+        return root;
+    }
+
+    private void AssignGroup(List<AppEntry> targets, string group)
+    {
+        PanelEdit.AssignGroup(_cfg, targets, group);
+        ConfigChanged?.Invoke();          // 主界面重算分组/文件夹
+        RebuildLayout();                  // 顺序表被清过，底栏自己的排版也跟着走一遍
+    }
+
+    /// <summary>从 Dock 取消固定（图标还在主界面里）</summary>
+    private void UnpinApp(AppEntry app)
+    {
+        if (!app.Pinned) return;
+        app.Pinned = false;
+        AppOrder.SyncDockOrder(_cfg);
+        ConfigStore.Save(_cfg);
+        ConfigStore.Log($"底栏取消固定：{app.Name}");
+        RebuildLayout();
+        ConfigChanged?.Invoke();
+    }
+
+    /// <summary>从面板移除这条记录（不动磁盘文件），与主界面「删除图标」等价</summary>
+    private void RemoveFromPanel(AppEntry app)
+    {
+        // 底栏是 NOACTIVATE 窗口，弹窗不挂 Owner，避免对话框拿不到焦点点不动
+        var answer = GlassDialog.Confirm(null, "删除这个图标？",
+            "只删除面板里的这条记录，不会卸载程序；之后点主界面右上角「⋯」里的「重新识别桌面应用」就能扫回来。",
+            "删除", "取消");
+        if (!answer) return;
+
+        PanelEdit.RemoveApps(_cfg, new List<AppEntry> { app });
+        RebuildLayout();
+        ConfigChanged?.Invoke();
+    }
 }

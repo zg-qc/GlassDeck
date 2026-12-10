@@ -140,6 +140,10 @@ public partial class App : Application
                 if (e.Args.Any(a => string.Equals(a, "--selftest-net", StringComparison.OrdinalIgnoreCase)))
                     _ = RunNetSelfTestAsync();
 
+                // 诊断用自检：底栏右键菜单链路（原生菜单能否为固定项构建 + 分组名单是否同一份），不弹菜单
+                if (e.Args.Any(a => string.Equals(a, "--selftest-dockmenu", StringComparison.OrdinalIgnoreCase)))
+                    _ = RunDockMenuSelfTestAsync();
+
                 if (Cfg.Update.AutoCheck)
                 {                    // 不轮询：启动后只查一次，错开 15 秒避免和 Dock 首帧抢资源
                     var once = new DispatcherTimer(DispatcherPriority.Background)
@@ -268,6 +272,12 @@ public partial class App : Application
             _dock = new DockWindow(Cfg);
             _dock.LauncherRequested += OnLauncherRequested;
             _dock.SettingsRequested += OpenSettings;
+            // 底栏右键改了分组 / 删了图标 / 取消固定 → 主界面跟着刷新
+            _dock.ConfigChanged += () =>
+            {
+                try { _launcher?.Reload(); }
+                catch (Exception ex) { ConfigStore.Log("底栏改动同步主界面失败：" + ex.Message); }
+            };
             // 底栏选中 → 主界面取消选中（两者互斥）
             _dock.SelectionMade += () => _launcher?.ClearSelectionFromOutside();
         }
@@ -710,6 +720,51 @@ public partial class App : Application
         catch (Exception ex) { sb.AppendLine("自检异常：" + ex); }
 
         try { File.WriteAllText(Path.Combine(ConfigStore.RootDir, "selftest-net.log"), sb.ToString()); }
+        catch { }
+        Shutdown();
+    }
+
+    /// <summary>
+    /// 底栏右键自检：不弹任何菜单、不动鼠标。
+    /// 只验证两件事——固定的图标里有多少能走原生菜单，以及原生菜单 + 末尾三项能不能构建出来。
+    /// </summary>
+    private async Task RunDockMenuSelfTestAsync()
+    {
+        var sb = new System.Text.StringBuilder();
+        sb.AppendLine("底栏右键自检 " + DateTime.Now.ToString("s"));
+        try
+        {
+            await Task.Delay(600);      // 等 Dock 建好
+
+            var pinned = AppOrder.PinnedOrdered(Cfg).ToList();
+            var withPath = pinned
+                .Where(a => !string.IsNullOrWhiteSpace(a.Path) &&
+                            !string.Equals(a.Source, "uwp", StringComparison.OrdinalIgnoreCase))
+                .ToList();
+
+            sb.AppendLine($"Dock 固定 {pinned.Count} 个；可走原生菜单（有真实路径）{withPath.Count} 个，其余走自绘菜单 {pinned.Count - withPath.Count} 个");
+            sb.AppendLine("固定项：" + string.Join("、", pinned.Select(a => $"{a.Name}[{a.Source}]")));
+
+            if (withPath.Count > 0)
+            {
+                var pick = withPath[0];
+                sb.AppendLine($"探测对象：{pick.Name} → {pick.Path}（存在={(System.IO.File.Exists(pick.Path) || System.IO.Directory.Exists(pick.Path))}）");
+                var probe = ShellMenu.Probe(pick.Path, new List<ShellMenu.OwnItem>
+                {
+                    new() { Text = "从 Dock 移除" },
+                    new() { Text = "移入分组…" },
+                    new() { Text = "从面板移除（不删文件）" }
+                });
+                sb.AppendLine("底栏原生右键菜单 = " + probe);
+            }
+            else sb.AppendLine("没有可探测的固定项");
+
+            sb.AppendLine("「移入分组…」可选目标：" + string.Join("、", PanelEdit.EditableGroups(Cfg)));
+            sb.AppendLine($"菜单里有交互的底栏窗口数 = {(_dock == null ? 0 : 1)}");
+        }
+        catch (Exception ex) { sb.AppendLine("自检异常：" + ex); }
+
+        try { File.WriteAllText(Path.Combine(ConfigStore.RootDir, "selftest-dockmenu.log"), sb.ToString()); }
         catch { }
         Shutdown();
     }

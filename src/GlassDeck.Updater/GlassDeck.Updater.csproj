@@ -11,7 +11,7 @@
     <AssemblyName>GlassDeck.Updater</AssemblyName>
     <RootNamespace>GlassDeck.Updater</RootNamespace>
     <ApplicationIcon>..\GlassDeck.App\Assets\GlassDeck.ico</ApplicationIcon>
-    <Version>1.0.9</Version>
+    <Version>1.1.0</Version>
     <!-- 与主程序同版本，由发版脚本 -p:Version 覆盖 -->
     <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
     <Product>GlassDeck</Product>

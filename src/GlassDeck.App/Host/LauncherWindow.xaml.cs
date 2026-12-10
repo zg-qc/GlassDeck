@@ -3151,12 +3151,7 @@ public partial class LauncherWindow : Window
     private MenuItem BuildGroupSubmenu(List<AppEntry> targets)
     {
         var root = new MenuItem { Header = "选择目标分组" };
-        var groups = (_cfg.Groups ?? new List<string>())
-            .Where(g => !string.IsNullOrWhiteSpace(g))
-            .Where(g => !string.Equals(g, AppScanner.GroupSystem, StringComparison.OrdinalIgnoreCase))
-            .Where(g => !string.Equals(g, AppGrouper.Ungrouped, StringComparison.OrdinalIgnoreCase))
-            .Distinct(StringComparer.OrdinalIgnoreCase)
-            .ToList();
+        var groups = PanelEdit.EditableGroups(_cfg);   // 与底栏右键共用同一份分组名单
 
         foreach (var g in groups)
         {
@@ -3189,9 +3184,7 @@ public partial class LauncherWindow : Window
 
     private void AssignGroup(List<AppEntry> targets, string group)
     {
-        foreach (var a in targets) AppGrouper.SetGroup(_cfg, a, group);
-        ConfigStore.Save(_cfg);
-        ConfigStore.Log($"分组：{targets.Count} 个应用 → {(group ?? "自动判定")}");
+        PanelEdit.AssignGroup(_cfg, targets, group);
         SplitApps();
         ApplyFilter();
         ApplySelectionVisuals();
@@ -3208,17 +3201,8 @@ public partial class LauncherWindow : Window
         _dialogOpen = false;
         if (!answer) return;
 
-        foreach (var a in targets)
-        {
-            _cfg.Apps.Remove(a);
-            _cfg.DockOrder?.RemoveAll(x => string.Equals(x, a.Identity, StringComparison.OrdinalIgnoreCase));
-            _cfg.PanelOrder?.RemoveAll(x => string.Equals(x, a.Identity, StringComparison.OrdinalIgnoreCase));
-            if (_cfg.GroupOverrides != null && !string.IsNullOrEmpty(a.Identity))
-                _cfg.GroupOverrides.Remove(a.Identity);
-        }
+        PanelEdit.RemoveApps(_cfg, targets);   // 与底栏右键共用：删记录、清顺序表、清手工归类
 
-        ConfigStore.Save(_cfg);
-        ConfigStore.Log($"删除图标：{targets.Count} 个");
         _selected.Clear();
         _onDockChanged();
         Reload();
