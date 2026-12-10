@@ -114,6 +114,7 @@ public partial class App : Application
                 ShowDock();
                 ConfigStore.Log("Dock 已显示：" + (_dock != null));
                 StartMemoryTrim();
+                StartDesktopWatch();      // 桌面增删：新图标问分组，删掉的同步删面板和底栏
 
                 if (e.Args.Any(a => string.Equals(a, "--panel", StringComparison.OrdinalIgnoreCase)))
                     ShowLauncher();
@@ -143,6 +144,10 @@ public partial class App : Application
                 // 诊断用自检：底栏右键菜单链路（原生菜单能否为固定项构建 + 分组名单是否同一份），不弹菜单
                 if (e.Args.Any(a => string.Equals(a, "--selftest-dockmenu", StringComparison.OrdinalIgnoreCase)))
                     _ = RunDockMenuSelfTestAsync();
+
+                // 诊断用自检：桌面监听（在临时目录里造文件，验证新增/改名/删除/垃圾过滤），不碰真实桌面
+                if (e.Args.Any(a => string.Equals(a, "--selftest-watch", StringComparison.OrdinalIgnoreCase)))
+                    _ = RunWatchSelfTestAsync();
 
                 if (Cfg.Update.AutoCheck)
                 {                    // 不轮询：启动后只查一次，错开 15 秒避免和 Dock 首帧抢资源
@@ -328,6 +333,161 @@ public partial class App : Application
     private void RefreshDockLayout()
     {
         try { _dock?.ApplyDockSettings(); } catch { }
+    }
+
+    // ---------------- 桌面目录监听 ----------------
+
+    private DesktopWatcher _deskWatch;
+
+    /// <summary>
+    /// 监听桌面（用户桌面 + 公共桌面）：
+    /// 新加的文件 / 快捷方式 / 文件夹自动进面板，并弹「放进哪个分组」；
+    /// 桌面上删掉的，面板和底栏里对应图标一起删掉。全程只读文件系统，不动系统桌面。
+    /// </summary>
+    private void StartDesktopWatch()
+    {
+        try
+        {
+            if (Cfg.Desktop == null || !Cfg.Desktop.WatchDesktop)
+            {
+                ConfigStore.Log("桌面监听：配置已关闭（Desktop.WatchDesktop=false）");
+                return;
+            }
+
+            var filled = DesktopWatcher.BackfillSourcePaths(Cfg);
+            if (filled > 0)
+            {
+                ConfigStore.Save(Cfg);
+                ConfigStore.Log($"桌面监听：给 {filled} 个老条目补上了桌面原件路径");
+            }
+
+            _deskWatch = new DesktopWatcher();
+            _deskWatch.Changed += b => Dispatcher.BeginInvoke(new Action(() => OnDesktopChanged(b)));
+            _deskWatch.Start();
+            ConfigStore.Log("桌面监听：已启动");
+        }
+        catch (Exception ex)
+        {
+            ConfigStore.Log("桌面监听启动失败：" + ex.Message);
+        }
+    }
+
+    private void OnDesktopChanged(DesktopWatcher.Batch batch)
+    {
+        try
+        {
+            var changed = false;
+
+            // 1) 改名：把旧路径那条改成新路径（不算"新加"，不弹分组）
+            foreach (var (oldPath, newPath) in batch.Renamed)
+            {
+                var hit = Cfg.Apps.FirstOrDefault(a => IsDesktopEntryOf(a, oldPath));
+                if (hit == null) continue;
+
+                try
+                {
+                    var fresh = AppScanner.FromFile(newPath);
+                    hit.Name = fresh.Name;
+                    hit.Path = fresh.Path;
+                    hit.LaunchTarget = fresh.LaunchTarget;
+                    hit.Arguments = fresh.Arguments;
+                    hit.Aumid = fresh.Aumid;
+                    hit.SourcePath = newPath;
+                    changed = true;
+                    ConfigStore.Log($"桌面改名：{oldPath} → {newPath}");
+                }
+                catch (Exception ex) { ConfigStore.Log("桌面改名同步失败：" + ex.Message); }
+            }
+
+            // 2) 删除：面板记录、Dock 固定项一起删（只删本程序里的记录，磁盘上已经被用户删掉了）
+            foreach (var p in batch.Removed)
+            {
+                var hits = Cfg.Apps.Where(a => IsDesktopEntryOf(a, p)).ToList();
+                if (hits.Count == 0) continue;
+                PanelEdit.RemoveApps(Cfg, hits);
+                changed = true;
+                ConfigStore.Log($"桌面删除：{p} → 面板和底栏移除 {hits.Count} 项");
+            }
+
+            // 3) 新增：先进面板，再统一问一次分组
+            var added = new List<AppEntry>();
+            foreach (var p in batch.Created)
+            {
+                var entry = AddDesktopEntry(p);
+                if (entry == null) continue;
+                added.Add(entry);
+                changed = true;
+            }
+
+            if (changed)
+            {
+                ConfigStore.Save(Cfg);
+                try { _launcher?.Reload(); } catch (Exception ex) { ConfigStore.Log("桌面变动刷新面板失败：" + ex.Message); }
+                try { _dock?.RefreshItems(); } catch (Exception ex) { ConfigStore.Log("桌面变动刷新底栏失败：" + ex.Message); }
+            }
+
+            if (added.Count > 0) PromptGroupForNewIcons(added);
+        }
+        catch (Exception ex)
+        {
+            ConfigStore.Log("桌面变动处理失败：" + ex);
+        }
+    }
+
+    private static bool IsDesktopEntryOf(AppEntry a, string path)
+    {
+        if (a == null || string.IsNullOrEmpty(path)) return false;
+        if (!string.Equals(a.Source, "desktop", StringComparison.OrdinalIgnoreCase)) return false;
+        if (!string.IsNullOrWhiteSpace(a.SourcePath))
+            return string.Equals(a.SourcePath, path, StringComparison.OrdinalIgnoreCase);
+        // 老配置没有 SourcePath：只能按它记的路径碰一碰（.lnk 解析过的话这里匹配不上，靠启动时的回填兜）
+        return string.Equals(a.Path, path, StringComparison.OrdinalIgnoreCase);
+    }
+
+    private AppEntry AddDesktopEntry(string path)
+    {
+        if (!AppScanner.IsDraggableFile(path)) return null;
+        if (Cfg.Apps.Any(a => IsDesktopEntryOf(a, path))) return null;
+
+        var entry = AppScanner.FromFile(path);
+        entry.SourcePath = path;
+        var id = entry.Identity;
+        if (string.IsNullOrEmpty(id)) return null;
+        if (Cfg.Apps.Any(a => string.Equals(a.Identity, id, StringComparison.OrdinalIgnoreCase))) return null;
+
+        Cfg.Apps.Add(entry);
+        ConfigStore.Log($"桌面新增：{path} → {entry.Name}（{entry.Source}）");
+        return entry;
+    }
+
+    private void PromptGroupForNewIcons(List<AppEntry> added)
+    {
+        try
+        {
+            if (Cfg.Desktop == null || !Cfg.Desktop.PromptNewIconGroup) return;
+
+            var groups = PanelEdit.EditableGroups(Cfg);
+            if (groups.Count == 0)
+            {
+                ConfigStore.Log($"新图标：{added.Count} 个，还没有自定义分组，按自动判定");
+                return;
+            }
+
+            var pick = NewIconPrompt.Ask(_dock, added, groups);
+            if (string.IsNullOrWhiteSpace(pick))
+            {
+                ConfigStore.Log($"新图标：{added.Count} 个，按自动判定");
+                return;
+            }
+
+            PanelEdit.AssignGroup(Cfg, added, pick);
+            try { _launcher?.Reload(); } catch { }
+            ConfigStore.Log($"新图标：{added.Count} 个 → {pick}");
+        }
+        catch (Exception ex)
+        {
+            ConfigStore.Log("新图标分组提示失败：" + ex.Message);
+        }
     }
 
     private void ToggleDock()
@@ -769,6 +929,95 @@ public partial class App : Application
         Shutdown();
     }
 
+    /// <summary>
+    /// 桌面监听自检：在临时目录里造文件、改名、删除，验证去抖后的批次内容；
+    /// 再加两个垃圾文件（desktop.ini / *.crdownload），确认不会当成新图标。全程不碰真实桌面。
+    /// </summary>
+    private async Task RunWatchSelfTestAsync()
+    {
+        var sb = new System.Text.StringBuilder();
+        sb.AppendLine("桌面监听自检 " + DateTime.Now.ToString("s"));
+        var tmp = Path.Combine(ConfigStore.RootDir, "watchtest");
+        try
+        {
+            if (Directory.Exists(tmp)) Directory.Delete(tmp, true);
+            Directory.CreateDirectory(tmp);
+
+            sb.AppendLine("监听目录：" + string.Join(" | ", DesktopWatcher.Directories()));
+            sb.AppendLine("回填检查：现有条目 " + Cfg.Apps.Count + "，桌面来源 " +
+                          Cfg.Apps.Count(a => string.Equals(a.Source, "desktop", StringComparison.OrdinalIgnoreCase)) +
+                          "，已带 SourcePath " +
+                          Cfg.Apps.Count(a => string.Equals(a.Source, "desktop", StringComparison.OrdinalIgnoreCase) &&
+                                              !string.IsNullOrWhiteSpace(a.SourcePath)));
+
+            var batches = new List<string>();
+            using (var w = new DesktopWatcher(new[] { tmp }))
+            {
+                w.Changed += b => batches.Add(
+                    $"created=[{string.Join(",", b.Created.Select(Path.GetFileName))}] " +
+                    $"removed=[{string.Join(",", b.Removed.Select(Path.GetFileName))}] " +
+                    $"renamed=[{string.Join(",", b.Renamed.Select(r => Path.GetFileName(r.Old) + "→" + Path.GetFileName(r.New)))}]");
+                w.Start();
+
+                File.WriteAllText(Path.Combine(tmp, "a.txt"), "x");
+                await Task.Delay(1400);
+
+                File.Move(Path.Combine(tmp, "a.txt"), Path.Combine(tmp, "b.txt"));
+                await Task.Delay(1400);
+
+                File.Delete(Path.Combine(tmp, "b.txt"));
+                await Task.Delay(1500);
+
+                File.WriteAllText(Path.Combine(tmp, "desktop.ini"), "x");
+                File.WriteAllText(Path.Combine(tmp, "半截文件.crdownload"), "x");
+                await Task.Delay(1500);
+            }
+
+            sb.AppendLine("批次 " + batches.Count + " 个：");
+            foreach (var b in batches) sb.AppendLine("  " + b);
+            sb.AppendLine("期望：3 个批次（新增 1 → 改名 1 → 删除 1），垃圾文件不产生批次");
+
+            // 顺便把「放进哪个分组」的卡片离屏渲染成图片，检查排版（不弹窗、不抢焦点）
+            var sample = new List<AppEntry>
+            {
+                new AppEntry { Name = "季度报表.xlsx", Source = "desktop" },
+                new AppEntry { Name = "会议记录.txt", Source = "desktop" }
+            };
+            var groups = PanelEdit.EditableGroups(Cfg);
+            sb.AppendLine("提示卡分组：" + string.Join("、", groups));
+            var card = NewIconPrompt.Build(_dock, sample, groups, _ => { });
+            var host = (System.Windows.FrameworkElement)card.Content;
+            host.Measure(new System.Windows.Size(460, double.PositiveInfinity));
+            host.Arrange(new System.Windows.Rect(0, 0, 460, host.DesiredSize.Height));
+            host.UpdateLayout();
+            var pw = (int)Math.Ceiling(host.ActualWidth <= 0 ? 460 : host.ActualWidth);
+            var ph = (int)Math.Ceiling(host.ActualHeight <= 0 ? 200 : host.ActualHeight);
+            var bmp = new System.Windows.Media.Imaging.RenderTargetBitmap(pw, ph, 96, 96,
+                System.Windows.Media.PixelFormats.Pbgra32);
+            var dv = new System.Windows.Media.DrawingVisual();
+            using (var dc = dv.RenderOpen())
+            {
+                dc.DrawRectangle(new System.Windows.Media.SolidColorBrush(
+                    System.Windows.Media.Color.FromRgb(0x2A, 0x2E, 0x35)), null, new System.Windows.Rect(0, 0, pw, ph));
+                dc.DrawRectangle(new System.Windows.Media.VisualBrush(host), null, new System.Windows.Rect(0, 0, pw, ph));
+            }
+            bmp.Render(dv);
+            var enc = new System.Windows.Media.Imaging.PngBitmapEncoder();
+            enc.Frames.Add(System.Windows.Media.Imaging.BitmapFrame.Create(bmp));
+            using (var fs = File.Create(Path.Combine(ConfigStore.RootDir, "selftest-prompt.png"))) enc.Save(fs);
+            sb.AppendLine($"提示卡预览：{pw}x{ph} → selftest-prompt.png");
+        }
+        catch (Exception ex) { sb.AppendLine("自检异常：" + ex); }
+        finally
+        {
+            try { if (Directory.Exists(tmp)) Directory.Delete(tmp, true); } catch { }
+        }
+
+        try { File.WriteAllText(Path.Combine(ConfigStore.RootDir, "selftest-watch.log"), sb.ToString()); }
+        catch { }
+        Shutdown();
+    }
+
     private static void ActivateExisting()
     {
         var hwnd = Native.FindWindow(null, "GlassDeck Dock");
@@ -779,6 +1028,7 @@ public partial class App : Application
 
     private void ExitApp()
     {
+        NewIconPrompt.CloseIfOpen();      // 还开着分组提示卡就先关掉，别卡在模态循环里
         DesktopTakeover.Shutdown("用户退出程序");
         _dock?.Close();
         _tray?.Dispose();
@@ -787,6 +1037,10 @@ public partial class App : Application
 
     protected override void OnExit(ExitEventArgs e)
     {
+        // 桌面监听先摘掉：退出过程中别再有事件去改配置
+        try { _deskWatch?.Dispose(); } catch { }
+        _deskWatch = null;
+
         // 桌面接管必须在这里收尾：不管从哪条路退出，系统桌面图标都要还回去
         try { DesktopTakeover.Shutdown("程序退出"); } catch { }
         try

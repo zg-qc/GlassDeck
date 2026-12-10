@@ -16,6 +16,9 @@ public class AppEntry
     public bool Pinned { get; set; }
     /// <summary>来源：start（开始菜单）/ desktop（桌面）/ uwp（商店应用）/ system（系统工具）</summary>
     public string Source { get; set; } = "start";
+    /// <summary>桌面上那个原始文件（.lnk / 文档 / 文件夹）的路径。
+    /// .lnk 解析后 Path 会变成目标程序，靠这个字段才能在桌面删图标时把面板里的条目对上。</summary>
+    public string SourcePath { get; set; } = "";
     [JsonIgnore] public string Identity => string.IsNullOrEmpty(Aumid) ? Path : Aumid;
 }
 
@@ -118,6 +121,11 @@ public class DesktopBox
 
 public class DesktopLayerSettings
 {
+    /// <summary>监听桌面目录：新加图标自动进面板并询问分组；桌面删了文件，面板和底栏里的图标一起删</summary>
+    public bool WatchDesktop { get; set; } = true;
+    /// <summary>新图标进面板后是否弹「放进哪个分组」的提示（关掉就按自动判定）</summary>
+    public bool PromptNewIconGroup { get; set; } = true;
+
     /// <summary>上次正常退出时是否处于接管状态：启动时据此自动接管</summary>
     public bool Enabled { get; set; }
     /// <summary>盒子位置：键是分组名；多屏时是 "屏序号#分组名"</summary>

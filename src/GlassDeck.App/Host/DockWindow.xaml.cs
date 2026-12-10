@@ -799,6 +799,9 @@ public partial class DockWindow : Window
         ScreenBackdrop.Retarget(GlassImage.Background, r.Left, r.Top, r.Right - r.Left, r.Bottom - r.Top, bd);
     }
 
+    /// <summary>Dock 项变了（桌面删了图标、外面改了固定项）：只重建内容，不整窗刷新底图</summary>
+    public void RefreshItems() => RebuildLayout();
+
     /// <summary>设置改动后平滑重排（不重建窗口，避免 Dock 闪一下）</summary>
     public void ApplyDockSettings()
     {

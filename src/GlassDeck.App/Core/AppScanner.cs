@@ -59,8 +59,14 @@ public static class AppScanner
 
     private static readonly string[] JunkNames = { "desktop.ini", "thumbs.db", ".ds_store", ".tmp" };
 
-    /// <summary>桌面上的隐藏/系统文件、Office 临时文件、系统占位文件不进面板</summary>
-    private static bool IsJunkPath(string path)
+    /// <summary>正在下载 / 解压中的半成品：出现在桌面上也先别当成新图标</summary>
+    private static readonly string[] TempExts = { ".crdownload", ".part", ".partial", ".download", ".opdownload", ".!ut" };
+
+    /// <summary>
+    /// 只看名字判断要不要忽略。文件已经删掉、属性读不到时也能用（桌面监听的 Deleted 事件就是这种情况）。
+    /// 返回 true = 这是系统占位文件 / 临时文件，不该进面板。
+    /// </summary>
+    public static bool IsJunkName(string path)
     {
         try
         {
@@ -72,7 +78,24 @@ public static class AppScanner
             }
             if (name.StartsWith("~$")) return true;                 // Office 正在编辑留下的锁文件
             if (name.EndsWith(".lnk", StringComparison.Ordinal) && name.Contains(" - 快捷方式")) return true;
+            foreach (var ext in TempExts)
+            {
+                if (name.EndsWith(ext, StringComparison.Ordinal)) return true;
+            }
+            return false;
+        }
+        catch
+        {
+            return true;
+        }
+    }
 
+    /// <summary>桌面上的隐藏/系统文件、Office 临时文件、系统占位文件不进面板</summary>
+    private static bool IsJunkPath(string path)
+    {
+        if (IsJunkName(path)) return true;
+        try
+        {
             if (Directory.Exists(path)) return false;               // 文件夹不看隐藏属性（用户可能故意隐藏桌面图标）
             var attr = File.GetAttributes(path);
             if ((attr & FileAttributes.System) != 0) return true;
@@ -141,6 +164,7 @@ public static class AppScanner
         }
         entry.Source = "desktop";
         entry.Group = GroupDesktop;
+        entry.SourcePath = path;      // 留一份桌面原件路径：桌面删了它，面板和底栏里这条要跟着删
         return entry;
     }
 
@@ -197,6 +221,7 @@ public static class AppScanner
 
                 entry.Group = GroupDesktop;
                 entry.Source = "desktop";
+                entry.SourcePath = item;
                 list.Add(entry);
                 added++;
             }
