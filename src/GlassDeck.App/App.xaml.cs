@@ -866,6 +866,14 @@ public partial class App : Application
                 _launcher?.SelfTestSelectFirst();
                 await Task.Delay(300);
                 sb.AppendLine($"互斥② 主界面选中后 → 底栏有选中 = {_dock.SelfTestHasSelection}（应为 False）· 主界面选中数 = {_launcher?.SelfTestSelectedCount}（应为 1）");
+
+                // 回收站按钮：单击选中、双击打开，选中同样要跟图标互斥
+                sb.AppendLine(_dock.SelfTestSelectRecycle());
+                await Task.Delay(300);
+                sb.AppendLine($"互斥③ 回收站选中后 → 主界面选中数 = {_launcher?.SelfTestSelectedCount}（应为 0）· 底栏有选中 = {_dock.SelfTestHasSelection}（应为 True）");
+                var rpng = Path.Combine(ConfigStore.RootDir, "selftest-dock-recycle.png");
+                _dock.SelfTestSnapshot(rpng);
+                sb.AppendLine("回收站截图 = " + rpng);
             }
             else sb.AppendLine("底栏不存在");
         }

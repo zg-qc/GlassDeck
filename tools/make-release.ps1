@@ -145,11 +145,6 @@ $update = [ordered]@{
 $update | ConvertTo-Json -Depth 5 |
     Set-Content (Join-Path $dist "update.json") -Encoding UTF8
 
-$sums = foreach ($f in (Get-ChildItem $dist -File | Where-Object { $_.Name -ne "SHA256SUMS.txt" })) {
-    "{0}  {1}" -f (Get-FileHash $f.FullName -Algorithm SHA256).Hash.ToLowerInvariant(), $f.Name
-}
-$sums | Set-Content (Join-Path $dist "SHA256SUMS.txt") -Encoding UTF8
-
 if (-not $SkipInno) {
     $iscc = @(
         (Join-Path $root ".tools\inno\ISCC.exe"),
@@ -167,6 +162,23 @@ if (-not $SkipInno) {
         Write-Host "未找到 Inno Setup，跳过安装包（winget install JRSoftware.InnoSetup 后可重跑）" -ForegroundColor Yellow
     }
 }
+
+Write-Host ""
+Write-Host "== 8/8 校验清单（只列本版发布的文件） ==" -ForegroundColor Cyan
+# 只写本版真正上传的资产：以前是把 dist 里所有文件都算一遍，
+# 结果带上一堆历史版本的包，而且安装包在 Inno 之后才生成、永远进不了清单。
+$sumTargets = @(
+    (Join-Path $dist "GlassDeck-$Version.zip"),
+    (Join-Path $dist "GlassDeck-Setup-$Version.exe"),
+    (Join-Path $dist "update.json"),
+    (Join-Path $dist "README.txt"),
+    (Join-Path $dist "LICENSE.txt")
+) | Where-Object { Test-Path -LiteralPath $_ }
+
+$sums = foreach ($p in $sumTargets) {
+    "{0}  {1}" -f (Get-FileHash $p -Algorithm SHA256).Hash.ToLowerInvariant(), (Split-Path -Leaf $p)
+}
+$sums | Set-Content (Join-Path $dist "SHA256SUMS.txt") -Encoding UTF8
 
 Write-Host ""
 Write-Host "完成。产物目录：$dist" -ForegroundColor Green

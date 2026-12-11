@@ -144,6 +144,10 @@ internal static class Native
     internal static extern int SHDefExtractIconW(string file, int index, uint flags,
         out IntPtr phiconLarge, out IntPtr phiconSmall, uint nIconSize);
 
+    /// <summary>清空回收站（flags=0 时由系统弹确认框与进度条）。返回 0 表示成功。</summary>
+    [DllImport("shell32.dll", CharSet = CharSet.Unicode)]
+    internal static extern int SHEmptyRecycleBin(IntPtr hwnd, string rootPath, uint flags);
+
     [DllImport("user32.dll", SetLastError = true)]
     internal static extern bool DestroyIcon(IntPtr hIcon);
 

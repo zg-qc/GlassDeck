@@ -12,7 +12,7 @@
     <RootNamespace>GlassDeck</RootNamespace>
     <ApplicationIcon>Assets\GlassDeck.ico</ApplicationIcon>
     <ApplicationManifest>app.manifest</ApplicationManifest>
-    <Version>1.1.0</Version>
+    <Version>1.1.1</Version>
     <!-- 版本号由发版脚本 -p:Version=x.y.z 覆盖；AssemblyVersion/FileVersion 跟随 Version，不要写死 -->
     <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
     <Product>GlassDeck</Product>

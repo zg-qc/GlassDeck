@@ -98,4 +98,43 @@ public static class Launcher
             ConfigStore.Log("打开位置失败：" + ex.Message);
         }
     }
+
+    /// <summary>回收站的虚拟位置（不是磁盘路径，用 CLSID 定位才稳定）</summary>
+    public const string RecycleBinClsid = "::{645FF040-5081-101B-9F08-00AA002F954E}";
+
+    /// <summary>打开回收站；失败只记日志，不弹框</summary>
+    public static bool OpenRecycleBin()
+    {
+        try
+        {
+            Process.Start(new ProcessStartInfo
+            {
+                FileName = "explorer.exe",
+                Arguments = "shell:RecycleBinFolder",
+                UseShellExecute = true
+            });
+            return true;
+        }
+        catch (Exception ex)
+        {
+            ConfigStore.Log("打开回收站失败：" + ex.Message);
+            return false;
+        }
+    }
+
+    /// <summary>清空回收站：走系统自己的确认框与进度条，不自作主张删文件</summary>
+    public static bool EmptyRecycleBin()
+    {
+        try
+        {
+            var hr = Interop.Native.SHEmptyRecycleBin(IntPtr.Zero, null, 0);
+            ConfigStore.Log($"清空回收站：hr=0x{hr:X8}");
+            return hr == 0;
+        }
+        catch (Exception ex)
+        {
+            ConfigStore.Log("清空回收站失败：" + ex.Message);
+            return false;
+        }
+    }
 }

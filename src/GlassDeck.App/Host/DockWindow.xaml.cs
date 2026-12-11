@@ -40,6 +40,10 @@ public partial class DockWindow : Window
     // Dock 选中态：单击只高亮，双击才启动（跟主界面一致）
     private AppEntry _selApp;
     private Border _selBox;
+    /// <summary>非应用按钮（回收站）的选中框，跟 _selBox 互斥</summary>
+    private Border _selChrome;
+    /// <summary>回收站按钮本体，自检时要拿它的底板</summary>
+    private Border _recycleButton;
 
     public event Action LauncherRequested;
     public event Action SettingsRequested;
@@ -221,6 +225,7 @@ public partial class DockWindow : Window
         _slots.Clear();
         _selBox = null;
         _selApp = null;
+        _selChrome = null;
 
         var d = _cfg.Dock;
         var box = ResolveBox();
@@ -235,6 +240,11 @@ public partial class DockWindow : Window
 
         if (d.ShowLauncher)
             ItemHost.Children.Add(MakeChromeButton(box, g => DrawLauncherGlyph(g, box), () => LauncherRequested?.Invoke()));
+
+        // 回收站紧挨着主界面按钮：单击只选中（跟图标一致），双击才打开
+        _recycleButton = MakeChromeButton(box, g => DrawRecycleGlyph(g, box),
+            () => Launcher.OpenRecycleBin(), OpenRecycleMenu, "回收站", doubleClickToOpen: true);
+        ItemHost.Children.Add(_recycleButton);
 
         if (d.ShowSeparator && pinned.Count > 0)
             ItemHost.Children.Add(MakeSeparator(box));
@@ -276,16 +286,32 @@ public partial class DockWindow : Window
     {
         var d = _cfg.Dock;
         var pinned = Math.Min(_cfg.Apps.Count(a => a.Pinned), d.MaxPinned);
-        var items = pinned + (d.ShowLauncher ? 1 : 0) + (d.ShowSettings ? 1 : 0);
+        var items = pinned + (d.ShowLauncher ? 1 : 0) + (d.ShowSettings ? 1 : 0) + 1;   // +1 = 回收站
         var seps = ((d.ShowSeparator && pinned > 0) ? 1 : 0) +
                    ((d.ShowSettings && pinned > 0) ? 1 : 0);
         return items * (box + SpacingFor(box)) + seps * 13 + PaddingFor(box) * 2;
     }
 
-    private Border MakeChromeButton(int size, Action<Grid> paint, Action onClick)
+    private Border MakeChromeButton(int size, Action<Grid> paint, Action onClick,
+                                    Action onRightClick = null, string tip = null,
+                                    bool doubleClickToOpen = false)
     {
-        var grid = new Grid { Width = size, Height = size };
-        paint(grid);
+        var glyph = new Grid { Width = size, Height = size };
+        paint(glyph);
+
+        // 选中底板：跟应用图标同一套观感（单击点亮它，双击才执行）
+        var hl = new Border
+        {
+            CornerRadius = new CornerRadius(8),
+            Background = Brushes.Transparent,
+            BorderThickness = new Thickness(1),
+            BorderBrush = Brushes.Transparent,
+            IsHitTestVisible = false
+        };
+
+        var inner = new Grid();
+        inner.Children.Add(hl);
+        inner.Children.Add(glyph);
 
         var border = new Border
         {
@@ -293,22 +319,69 @@ public partial class DockWindow : Window
             Height = size,
             CornerRadius = new CornerRadius(8),
             Background = Brushes.Transparent,
-            Child = grid,
+            Child = inner,
             Margin = new Thickness(SpacingFor(size) / 2.0, 0, SpacingFor(size) / 2.0, 0),
-            Cursor = Cursors.Hand
+            Cursor = Cursors.Hand,
+            ToolTip = tip
         };
 
-        border.MouseEnter += (_, _) => border.Background = new SolidColorBrush(Color.FromArgb(30, 255, 255, 255));
-        border.MouseLeave += (_, _) => border.Background = Brushes.Transparent;
+        border.MouseEnter += (_, _) =>
+        {
+            if (ReferenceEquals(_selChrome, hl)) return;
+            border.Background = new SolidColorBrush(Color.FromArgb(30, 255, 255, 255));
+        };
+        border.MouseLeave += (_, _) =>
+        {
+            if (ReferenceEquals(_selChrome, hl)) return;
+            border.Background = Brushes.Transparent;
+        };
         // 必须在按下时就把事件吃掉，否则会冒泡到窗口变成"拖动 Dock"，
         // 点九宫格/齿轮就变成了把 Dock 拖走
-        border.MouseLeftButtonDown += (_, e) => e.Handled = true;
-        border.MouseLeftButtonUp += (_, e) =>
+        border.MouseLeftButtonDown += (_, e) =>
         {
             e.Handled = true;
+            if (doubleClickToOpen)
+            {
+                SelectChrome(hl);
+                if (e.ClickCount == 2) onClick();
+                return;
+            }
             onClick();
         };
+        border.MouseLeftButtonUp += (_, e) => e.Handled = true;
+        // 右键同理：不处理就会冒泡成"底栏空白右键"（美化设置项那一套）
+        border.MouseRightButtonDown += (_, e) => e.Handled = true;
+        border.MouseRightButtonUp += (_, e) =>
+        {
+            e.Handled = true;
+            if (onRightClick != null) onRightClick();
+            else OnBlankRightClick(this, e);
+        };
         return border;
+    }
+
+    /// <summary>
+    /// 非应用按钮（回收站这类）的选中：跟图标选中互斥，同一时刻底栏只有一个框亮着。
+    /// </summary>
+    private void SelectChrome(Border hl)
+    {
+        if (_selBox != null)
+        {
+            _selBox.Background = Brushes.Transparent;
+            _selBox.BorderBrush = Brushes.Transparent;
+        }
+        _selApp = null;
+        _selBox = null;
+
+        if (_selChrome != null && !ReferenceEquals(_selChrome, hl))
+        {
+            _selChrome.Background = Brushes.Transparent;
+            _selChrome.BorderBrush = Brushes.Transparent;
+        }
+        _selChrome = hl;
+        hl.Background = new SolidColorBrush(Color.FromArgb(78, 143, 227, 255));
+        hl.BorderBrush = new SolidColorBrush(Color.FromArgb(200, 143, 227, 255));
+        SelectionMade?.Invoke();
     }
 
     private void DrawLauncherGlyph(Grid grid, int box)
@@ -349,6 +422,125 @@ public partial class DockWindow : Window
             HorizontalAlignment = HorizontalAlignment.Center,
             VerticalAlignment = VerticalAlignment.Center
         });
+    }
+
+    /// <summary>
+    /// 回收站图标：白色实心小桶（桶盖 + 提手 + 桶身），不用字体图标——
+    /// 字体里的"删除"符号在 34px 下容易糊成一坨，矢量在任意尺寸都清楚。
+    /// </summary>
+    private void DrawRecycleGlyph(Grid grid, int box)
+    {
+        var b = (double)box;
+        var brush = new SolidColorBrush(Color.FromArgb(225, 255, 255, 255));
+        var canvas = new Canvas
+        {
+            Width = b,
+            Height = b,
+            HorizontalAlignment = HorizontalAlignment.Center,
+            VerticalAlignment = VerticalAlignment.Center,
+            IsHitTestVisible = false
+        };
+
+        // 桶盖提手
+        var handle = new Rectangle
+        {
+            Width = b * 0.20,
+            Height = b * 0.055,
+            RadiusX = b * 0.028,
+            RadiusY = b * 0.028,
+            Fill = brush
+        };
+        Canvas.SetLeft(handle, b * 0.40);
+        Canvas.SetTop(handle, b * 0.245);
+
+        // 桶盖
+        var lid = new Rectangle
+        {
+            Width = b * 0.50,
+            Height = b * 0.06,
+            RadiusX = b * 0.03,
+            RadiusY = b * 0.03,
+            Fill = brush
+        };
+        Canvas.SetLeft(lid, b * 0.25);
+        Canvas.SetTop(lid, b * 0.315);
+
+        // 桶身：上宽下窄、底部两角收圆
+        var geo = new StreamGeometry();
+        using (var ctx = geo.Open())
+        {
+            ctx.BeginFigure(new Point(b * 0.345, b * 0.385), true, true);
+            ctx.LineTo(new Point(b * 0.655, b * 0.385), true, false);
+            ctx.LineTo(new Point(b * 0.622, b * 0.760), true, false);
+            ctx.QuadraticBezierTo(new Point(b * 0.618, b * 0.795), new Point(b * 0.585, b * 0.795), true, false);
+            ctx.LineTo(new Point(b * 0.415, b * 0.795), true, false);
+            ctx.QuadraticBezierTo(new Point(b * 0.382, b * 0.795), new Point(b * 0.378, b * 0.760), true, false);
+        }
+        geo.Freeze();
+
+        var body = new System.Windows.Shapes.Path { Data = geo, Fill = brush };
+
+        canvas.Children.Add(body);
+        canvas.Children.Add(lid);
+        canvas.Children.Add(handle);
+        grid.Children.Add(canvas);
+    }
+
+    /// <summary>
+    /// 回收站右键：直接借 Windows 自己的那份菜单（清空回收站 / 属性 / 打开…），
+    /// 拿不到就退回只有两项的自绘菜单，绝不出现"右键没反应"。
+    /// </summary>
+    private void OpenRecycleMenu()
+    {
+        if (_menuOpen) return;
+
+        var hwnd = new WindowInteropHelper(this).Handle;
+        var oldStyle = IntPtr.Zero;
+        var styleChanged = false;
+        try
+        {
+            var pos = PointToScreen(Mouse.GetPosition(this));
+
+            // 底栏常驻 WS_EX_NOACTIVATE（点它不抢前台），原生菜单必须由前台窗口拥有，
+            // 所以只在弹菜单这一小会儿去掉，弹完立刻还回去。
+            oldStyle = Native.GetWindowLongPtr(hwnd, Native.GWL_EXSTYLE);
+            var style = oldStyle.ToInt64();
+            if (oldStyle != IntPtr.Zero && (style & Native.WS_EX_NOACTIVATE) != 0)
+            {
+                Native.SetWindowLongPtr(hwnd, Native.GWL_EXSTYLE, new IntPtr(style & ~Native.WS_EX_NOACTIVATE));
+                styleChanged = true;
+            }
+            try { Native.SetForegroundWindow(hwnd); } catch { }
+
+            if (ShellMenu.ShowForPath(hwnd, Launcher.RecycleBinClsid, (int)pos.X, (int)pos.Y,
+                                      new List<ShellMenu.OwnItem>(), out var err))
+            {
+                ConfigStore.Log("底栏回收站右键：系统菜单");
+                return;
+            }
+            ConfigStore.Log("底栏回收站原生菜单失败，退回自绘菜单：" + err);
+        }
+        catch (Exception ex)
+        {
+            ConfigStore.Log("底栏回收站右键异常，退回自绘菜单：" + ex.Message);
+        }
+        finally
+        {
+            if (styleChanged)
+            {
+                try { Native.SetWindowLongPtr(hwnd, Native.GWL_EXSTYLE, oldStyle); } catch { }
+            }
+        }
+
+        var menu = new ContextMenu();
+        var miOpen = new MenuItem { Header = "打开回收站" };
+        miOpen.Click += (_, _) => Launcher.OpenRecycleBin();
+        var miEmpty = new MenuItem { Header = "清空回收站…" };
+        miEmpty.Click += (_, _) => Launcher.EmptyRecycleBin();
+        menu.Items.Add(miOpen);
+        menu.Items.Add(miEmpty);
+        GuardMenu(menu);
+        menu.IsOpen = true;
     }
 
     private Rectangle MakeSeparator(int box)
@@ -901,8 +1093,18 @@ public partial class DockWindow : Window
         return $"Dock 图标 {_slots.Count} 个 · 选中「{slot.App.Name}」· 底板 A={(hl.Background as SolidColorBrush)?.Color.A}";
     }
 
-    /// <summary>自检用：底栏当前是否有选中</summary>
-    internal bool SelfTestHasSelection => _selBox != null;
+    /// <summary>自检用：底栏当前是否有选中（图标或回收站）</summary>
+    internal bool SelfTestHasSelection => _selBox != null || _selChrome != null;
+
+    /// <summary>自检用：选中回收站按钮并报告状态（不动鼠标）</summary>
+    internal string SelfTestSelectRecycle()
+    {
+        if (_recycleButton?.Child is not Grid g || g.Children.Count == 0 || g.Children[0] is not Border hl)
+            return "Dock 没有回收站按钮";
+        SelectChrome(hl);
+        var iconSel = _selBox != null;
+        return $"Dock 回收站选中 · 底板 A={(hl.Background as SolidColorBrush)?.Color.A} · 图标选中={iconSel}（应为 False）";
+    }
 
     /// <summary>自检用：把底栏自己渲染成 PNG</summary>
     internal void SelfTestSnapshot(string path)
@@ -929,6 +1131,13 @@ public partial class DockWindow : Window
             _selBox.Background = Brushes.Transparent;
             _selBox.BorderBrush = Brushes.Transparent;
         }
+        // 图标选中就把回收站那个框灭掉，底栏同一时刻只亮一个
+        if (_selChrome != null)
+        {
+            _selChrome.Background = Brushes.Transparent;
+            _selChrome.BorderBrush = Brushes.Transparent;
+            _selChrome = null;
+        }
         _selApp = app;
         _selBox = box;
         box.Background = new SolidColorBrush(Color.FromArgb(78, 143, 227, 255));
@@ -949,8 +1158,14 @@ public partial class DockWindow : Window
             _selBox.Background = Brushes.Transparent;
             _selBox.BorderBrush = Brushes.Transparent;
         }
+        if (_selChrome != null)
+        {
+            _selChrome.Background = Brushes.Transparent;
+            _selChrome.BorderBrush = Brushes.Transparent;
+        }
         _selApp = null;
         _selBox = null;
+        _selChrome = null;
     }
 
     private void OnDragStart(object sender, MouseButtonEventArgs e)
