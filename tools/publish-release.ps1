@@ -52,15 +52,25 @@ $jsonPath = Join-Path $env:TEMP ("gd-rel-" + $Version + ".json")
 
 $hdr = @("-H", "Authorization: Bearer $tok", "-H", "User-Agent: GlassDeck-release", "-H", "Accept: application/vnd.github+json")
 $url = "https://api.github.com/repos/$Repo/releases"
+
+# DNS 被加速器改写时改走真实 IP 直连（和 replace-release-assets.ps1 同一套兜底）
+$ApiArgs = @()
+$UpArgs = @()
+$probe = & curl.exe -s -o NUL -w '%{http_code}' --max-time 8 -H "Authorization: Bearer $tok" "https://api.github.com/rate_limit"
+if ("$probe" -notmatch '^[12345]\d\d$') { $ApiArgs = @('--resolve', 'api.github.com:443:20.205.243.168') }
+$probe2 = & curl.exe -s -o NUL -w '%{http_code}' --max-time 8 "https://uploads.github.com/"
+if ("$probe2" -notmatch '^[1-5]\d\d$') { $UpArgs = @('--resolve', 'uploads.github.com:443:20.205.243.161') }
+if ($ApiArgs.Count -gt 0) { Write-Host "api.github.com 直连 IP 兜底已启用" }
+
 if ($DryRun) { Write-Host "DRY: POST $url  tag=$Tag name=$Name assets=$($Assets.Count)"; exit 0 }
 
 $respPath = Join-Path $env:TEMP ("gd-rel-resp-" + $Version + ".json")
 if ($Existing) {
-    $code = & curl.exe -s -o $respPath -w "%{http_code}" @hdr "https://api.github.com/repos/$Repo/releases/tags/$Tag"
+    $code = & curl.exe -s @ApiArgs -o $respPath -w "%{http_code}" @hdr "https://api.github.com/repos/$Repo/releases/tags/$Tag"
     Write-Host "读取已有 Release：HTTP $code"
     if ($code -ne "200") { Get-Content $respPath -Raw | Write-Host; throw "找不到 Release $Tag" }
 } else {
-    $code = & curl.exe -s -o $respPath -w "%{http_code}" @hdr -H "Content-Type: application/json; charset=utf-8" --data-binary "@$jsonPath" $url
+    $code = & curl.exe -s @ApiArgs -o $respPath -w "%{http_code}" @hdr -H "Content-Type: application/json; charset=utf-8" --data-binary "@$jsonPath" $url
     Write-Host "创建 Release：HTTP $code"
     if ($code -ne "201") { Get-Content $respPath -Raw | Write-Host; throw "创建 Release 失败" }
 }
@@ -76,7 +86,7 @@ if ($AssetList -and (Test-Path -LiteralPath $AssetList)) {
 foreach ($a in $Assets) {
     if (-not (Test-Path -LiteralPath $a)) { throw "资产不存在：$a" }    $name = Split-Path -Leaf $a
     $u = $uploadUrl + "?name=" + [uri]::EscapeDataString($name)
-    $code = & curl.exe -s -o NUL -w "%{http_code}" @hdr -H "Content-Type: application/octet-stream" --data-binary "@$a" $u
+    $code = & curl.exe -s @UpArgs -o NUL -w "%{http_code}" @hdr -H "Content-Type: application/octet-stream" --data-binary "@$a" $u
     Write-Host ("上传 $name ：HTTP $code（" + [math]::Round((Get-Item $a).Length / 1MB, 2) + " MB）")
     if ($code -ne "201") { throw "上传失败：$name" }
 }
