@@ -205,18 +205,24 @@ public partial class DockWindow : Window
 
     /// <summary>
     /// cfg.Dock.OpacityPercent 存的是"背景可见度"（0 = 全透明，100 = 现在的实心观感）。
-    /// 只淡出 Glass/Tint/Gloss 这层背景，ItemHost 里的图标不参与，永远不透明。
+    /// 实时透出：不再截静态快照、不缓存旧壁纸/旧游戏画面；底色 alpha 跟着可见度走，
+    /// 图标层在上面永远不透明。
     /// </summary>
     private void ApplyOpacity()
     {
         var vis = Math.Clamp(_cfg.Dock.OpacityPercent, 0, 100) / 100.0;
-        Glass.Opacity = vis;
-        Gloss.Opacity = vis;
-        Tint.Opacity = 0.32 * vis;    // 暗层跟着一起淡，色调不会在低透明度时突然发白
-        Glass.BorderBrush = new SolidColorBrush(Color.FromArgb(28, 255, 255, 255));
-        // 全透明时干脆把模糊底图卸掉：省一张位图，也避免残留旧快照透出重影
-        if (vis <= 0.01) GlassImage.Background = null;
-        ConfigStore.Log($"Dock 透明度：可见度 {vis:P0}（Glass.Opacity={Glass.Opacity:P0}，底色{(GlassImage.Background == null ? "已清空" : "保留")}）");
+
+        Glass.Opacity = 1;
+        // 底色只做轻微压暗，不再铺近实心的深色板；可见度越低 alpha 越接近 0，背景实时透出来
+        var alpha = (byte)Math.Round(Math.Clamp(26 + 124 * vis, 0, 255));
+        Glass.Background = new SolidColorBrush(Color.FromArgb(alpha, 15, 19, 24));
+        // 底图（旧快照位图）彻底卸掉：残留旧背景的根源就是这张冻结位图
+        GlassImage.Background = null;
+        GlassImage.Opacity = 0;
+        Tint.Opacity = 0;                       // 暗层并进底色，避免在透明时叠出一层黑
+        Gloss.Opacity = 0.18 * vis;
+        Glass.BorderBrush = new SolidColorBrush(Color.FromArgb((byte)Math.Round(28 * vis), 255, 255, 255));
+        ConfigStore.Log($"Dock 透明度：可见度 {vis:P0}（底色 alpha={alpha}，无快照位图）");
     }
 
     private void BuildContent()
@@ -885,111 +891,20 @@ public partial class DockWindow : Window
     }
 
     /// <summary>
-    /// 静态快照毛玻璃：把内容收起 → 截窗口下方真实桌面 → 冻结成位图当背景 → 恢复内容。
-    /// 不用 Opacity 技巧，避免分层窗口在某些显示器上不恢复合成导致“窗口在但看不见”。
+    /// 实时透明：底栏背景不再截静态快照。旧版把桌面/壁纸冻结成位图，换壁纸或全屏游戏盖上来后，
+    /// 底栏后面还留着那张旧图，就是用户看到的"不该出现的残留背景"。现在背景直接由 DWM 合成实时透出。
     /// </summary>
     public void RefreshGlass()
     {
-        if (!string.Equals(_cfg.Dock.MaterialMode, "Snapshot", StringComparison.OrdinalIgnoreCase))
-        {
-            // 非快照模式也走透明度：滑杆拖到底就是真透明，拖上去就慢慢变实
-            var v0 = Math.Clamp(_cfg.Dock.OpacityPercent, 0, 100) / 100.0;
-            GlassImage.Background = v0 <= 0.01
-                ? null
-                : new SolidColorBrush(Color.FromArgb((byte)Math.Clamp(40 + 200 * v0, 0, 255), 15, 19, 24));
-            return;
-        }
-
-        // 背景全透明时不需要模糊底图：不截图、不藏窗口，也就不会闪
-        if (Math.Clamp(_cfg.Dock.OpacityPercent, 0, 100) <= 1)
-        {
-            GlassImage.Background = null;
-            return;
-        }
-
-        var hwnd = new WindowInteropHelper(this).Handle;
-        if (hwnd == IntPtr.Zero) return;
-
-        var wasVisible = Visibility == Visibility.Visible;
-        var oldBorder = Glass.BorderBrush;
-
-        // 先把玻璃自己的边框清掉，并把内容收起，再把窗口本身隐藏一瞬间去截桌面。
-        // 只清背景不隐藏窗口的话，截到的会是"上一版玻璃"，越用越黑；
-        // 而窗口隐藏只在设置改动时发生一帧，看不见闪烁。
         GlassImage.Background = null;
-        Glass.BorderBrush = null;
-        Host.Visibility = Visibility.Collapsed;
-        if (wasVisible)
-            Native.SetWindowPos(hwnd, Native.HWND_NOTOPMOST, 0, 0, 0, 0,
-                Native.SWP_NOMOVE | Native.SWP_NOSIZE | Native.SWP_NOACTIVATE | Native.SWP_HIDEWINDOW);
-
-        Dispatcher.BeginInvoke(new Action(() =>
-        {
-            try
-            {
-                // 等 DWM 真把这一帧的窗口从合成画面摘掉，否则截到的是自己（会出现重影图标）
-                if (wasVisible) Thread.Sleep(18);
-                var r = default(Native.RECT);
-                if (Native.GetWindowRect(hwnd, out r))
-                {
-                    // 整屏底图：之后 Dock 移动只换 Viewbox，底图钉在桌面上
-                    var bd = BackdropService.Capture();
-                    GlassImage.Background = bd != null
-                        ? bd.BrushFor(r.Left, r.Top, r.Right - r.Left, r.Bottom - r.Top)
-                        : new SolidColorBrush(Color.FromArgb(190, 15, 19, 24));
-                }
-                else
-                {
-                    GlassImage.Background = new SolidColorBrush(Color.FromArgb(190, 15, 19, 24));
-                }
-            }
-            catch (Exception ex)
-            {
-                ConfigStore.Log("快照背景失败：" + ex.Message);
-                GlassImage.Background = new SolidColorBrush(Color.FromArgb(190, 15, 19, 24));
-            }
-            finally
-            {
-                if (Glass.BorderBrush == null) Glass.BorderBrush = oldBorder;
-                Host.Visibility = Visibility.Visible;
-                if (wasVisible)
-                {
-                    Native.SetWindowPos(hwnd, Native.HWND_NOTOPMOST, 0, 0, 0, 0,
-                        Native.SWP_NOMOVE | Native.SWP_NOSIZE | Native.SWP_NOACTIVATE | Native.SWP_SHOWWINDOW);
-                    SendBehindAll();      // 重新显形后排回所有窗口之下
-                }
-            }
-        }), DispatcherPriority.Background);
-    }
-
-    /// <summary>壁纸变化后换上新底图（窗口已经在外面藏过一帧，这里只换 Brush，不再截屏）</summary>
-    public void ReloadBackdrop(ScreenBackdrop bd)
-    {
-        if (bd == null) return;
-        if (!string.Equals(_cfg.Dock.MaterialMode, "Snapshot", StringComparison.OrdinalIgnoreCase)) return;
-        var vis = Math.Clamp(_cfg.Dock.OpacityPercent, 0, 100) / 100.0;
-        if (vis <= 0.01)
-        {
-            GlassImage.Background = null;
-            return;
-        }
-        var hwnd = new WindowInteropHelper(this).Handle;
-        var r = default(Native.RECT);
-        if (hwnd == IntPtr.Zero || !Native.GetWindowRect(hwnd, out r)) return;
-        GlassImage.Background = bd.BrushFor(r.Left, r.Top, r.Right - r.Left, r.Bottom - r.Top);
         ApplyOpacity();
     }
 
-    /// <summary>窗口矩形变了就重定向底图 Viewbox（拖动时每帧调）</summary>
-    private void RetargetGlass()
-    {
-        var bd = BackdropService.Current;
-        if (bd == null) return;
-        var hwnd = new WindowInteropHelper(this).Handle;
-        var r = default(Native.RECT);
-        if (hwnd == IntPtr.Zero || !Native.GetWindowRect(hwnd, out r)) return;
-        ScreenBackdrop.Retarget(GlassImage.Background, r.Left, r.Top, r.Right - r.Left, r.Bottom - r.Top, bd);
-    }
+    /// <summary>壁纸刷新通知：实时透明模式下没有底图可换，留空保持接口兼容</summary>
+    public void ReloadBackdrop(ScreenBackdrop bd) { }
+
+    /// <summary>窗口矩形变化：实时透明模式下没有取景框要重定向，留空保持接口兼容</summary>
+    private void RetargetGlass() { }
 
     /// <summary>Dock 项变了（桌面删了图标、外面改了固定项）：只重建内容，不整窗刷新底图</summary>
     public void RefreshItems() => RebuildLayout();
@@ -1184,13 +1099,7 @@ public partial class DockWindow : Window
         _dragOn = true;
         _dragMoved = false;
 
-        // 底图是钉在桌面上的整屏快照：拖动时只需把它裁到新位置，不用换纯色（那样会变黑）
-        var vis = Math.Clamp(_cfg.Dock.OpacityPercent, 0, 100) / 100.0;
-        if (vis > 0.01)
-        {
-            if (BackdropService.Current == null) BackdropService.Capture();
-            RetargetGlass();
-        }
+        // 实时透明：没有钉在桌面上的快照底图，拖动时背景跟着窗口实时透出，无需重取景
         CaptureMouse();
         e.Handled = true;
     }
@@ -1208,7 +1117,6 @@ public partial class DockWindow : Window
         var hwnd = new WindowInteropHelper(this).Handle;
         Native.SetWindowPos(hwnd, Native.HWND_NOTOPMOST,
             _dragBaseX + dx, _dragBaseY + dy, 0, 0, Native.SWP_NOSIZE | Native.SWP_NOACTIVATE);
-        RetargetGlass();      // 底图钉在桌面，窗口走到哪就看到哪一块
     }
 
     private void OnWindowDragEnd(object sender, MouseButtonEventArgs e)
@@ -1222,7 +1130,6 @@ public partial class DockWindow : Window
         _cfg.Placement.DockLeft = Left;
         _cfg.Placement.DockTop = Top;
         ConfigStore.Save(_cfg);
-        RetargetGlass();
         ConfigStore.Log($"Dock 拖动：{Left},{Top}");
     }
 

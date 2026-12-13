@@ -15,12 +15,21 @@ public static class Hotkeys
 {
     private const int IdDesktopIcons = 0x9001;
     private const int IdTaskbar = 0x9002;
+    private const int IdRevealTaskbar = 0x9003;
 
     private static HwndSource _src;
     private static Settings _cfg;
 
     /// <summary>上一次 Apply 的结果描述，设置页直接显示它</summary>
     public static string Status { get; private set; } = "尚未注册";
+
+    /// <summary>全局热键：全屏占用时把系统任务栏临时叫出来</summary>
+    public static event Action RevealTaskbarRequested;
+    /// <summary>只观察、不拦截：按下左右 Win 键时通知一次，由任务栏避让逻辑决定要不要临时呼出</summary>
+    public static event Action WinKeyPressed;
+
+    private static Native.LowLevelProc _lowLevelProc;
+    private static IntPtr _keyHook;
 
     public static void Start(Settings cfg)
     {
@@ -37,6 +46,7 @@ public static class Hotkeys
             };
             _src = new HwndSource(p);
             _src.AddHook(WndProc);
+            InstallKeyboardHook();
         }
         Apply(cfg);
     }
@@ -49,10 +59,12 @@ public static class Hotkeys
 
         Native.UnregisterHotKey(_src.Handle, IdDesktopIcons);
         Native.UnregisterHotKey(_src.Handle, IdTaskbar);
+        Native.UnregisterHotKey(_src.Handle, IdRevealTaskbar);
 
         var parts = new List<string>();
         parts.Add(Register(IdDesktopIcons, cfg.Hotkeys.HideDesktopIcons, "桌面图标"));
         parts.Add(Register(IdTaskbar, cfg.Hotkeys.HideTaskbar, "任务栏"));
+        parts.Add(Register(IdRevealTaskbar, cfg.Hotkeys.RevealTaskbar, "临时显示任务栏"));
 
         Status = string.Join("　·　", parts);
         ConfigStore.Log("快捷键：" + Status);
@@ -76,8 +88,39 @@ public static class Hotkeys
         var id = wParam.ToInt32();
         if (id == IdDesktopIcons) ToggleDesktopIcons();
         else if (id == IdTaskbar) ToggleTaskbar();
+        else if (id == IdRevealTaskbar) RevealTaskbarRequested?.Invoke();
         handled = true;
         return IntPtr.Zero;
+    }
+
+    /// <summary>低层键盘钩子：只观察 Win 键按下，绝不拦截（return CallNextHookEx），开始菜单等系统行为不受影响</summary>
+    private static void InstallKeyboardHook()
+    {
+        if (_keyHook != IntPtr.Zero) return;
+        try
+        {
+            _lowLevelProc = OnLowLevelKey;
+            var hMod = Marshal.GetHINSTANCE(typeof(Hotkeys).Module);
+            _keyHook = Native.SetWindowsHookEx(Native.WH_KEYBOARD_LL, _lowLevelProc, hMod, 0);
+            ConfigStore.Log(_keyHook == IntPtr.Zero ? "快捷键：Win 键观察钩子安装失败" : "快捷键：Win 键观察钩子已安装");
+        }
+        catch (Exception ex)
+        {
+            ConfigStore.Log("快捷键：Win 键观察钩子异常：" + ex.Message);
+        }
+    }
+
+    private static IntPtr OnLowLevelKey(int nCode, IntPtr wParam, IntPtr lParam)
+    {
+        if (nCode >= 0 && (wParam == (IntPtr)Native.WM_KEYDOWN || wParam == (IntPtr)Native.WM_SYSKEYDOWN))
+        {
+            var vk = Marshal.ReadInt32(lParam);
+            if (vk is Native.VK_LWIN or Native.VK_RWIN)
+            {
+                try { WinKeyPressed?.Invoke(); } catch { /* 事件订阅者异常不影响钩子 */ }
+            }
+        }
+        return Native.CallNextHookEx(IntPtr.Zero, nCode, wParam, lParam);
     }
 
     // ---------------- 动作 ----------------
@@ -168,6 +211,9 @@ public static class Hotkeys
         ConfigStore.Log($"快捷键：{(hide ? "隐藏" : "显示")}任务栏（{trays.Count} 个）");
         return true;
     }
+
+    /// <summary>用户是否用手动热键把任务栏藏了：全屏避让逻辑不覆盖这个状态</summary>
+    public static bool ManualTaskbarHidden => _taskbarHidden;
 
     private static List<IntPtr> TrayWindows()
     {

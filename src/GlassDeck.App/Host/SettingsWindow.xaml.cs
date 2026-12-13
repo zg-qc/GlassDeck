@@ -57,6 +57,8 @@ public partial class SettingsWindow : Window
         TintSlider.Value = Math.Clamp(cfg.Panel.OpacityPercent, 10, 90);
         PaintHotkeyText(HotkeyDesktopText, cfg.Hotkeys.HideDesktopIcons);
         PaintHotkeyText(HotkeyTaskbarText, cfg.Hotkeys.HideTaskbar);
+        PaintHotkeyText(HotkeyRevealText, cfg.Hotkeys.RevealTaskbar);
+        PaintTaskbarModes();
         RefreshLabels();
         RefreshLocks();
         ShowTab(false);
@@ -82,9 +84,19 @@ public partial class SettingsWindow : Window
         // 快捷键捕获：点一下框 → 整窗接管键盘 → 直接按组合键即保存
         HotkeyDesktopShell.MouseLeftButtonDown += (_, e) => { e.Handled = true; StartCapture("desktop"); };
         HotkeyTaskbarShell.MouseLeftButtonDown += (_, e) => { e.Handled = true; StartCapture("taskbar"); };
-        HotkeyClearBtn.Click += (_, _) => ClearHotkey(null);      // null = 两个都清
+        HotkeyRevealShell.MouseLeftButtonDown += (_, e) => { e.Handled = true; StartCapture("reveal"); };
+        HotkeyClearBtn.Click += (_, _) => ClearHotkey(null);      // null = 三个都清
         HotkeyDesktopClear.Click += (_, _) => ClearHotkey("desktop");
         HotkeyTaskbarClear.Click += (_, _) => ClearHotkey("taskbar");
+        HotkeyRevealClear.Click += (_, _) => ClearHotkey("reveal");
+
+        FsModePinned.Click += (_, _) => SetTaskbarMode(true, 0);
+        FsModeWin.Click += (_, _) => SetTaskbarMode(true, 1);
+        FsModeHover.Click += (_, _) => SetTaskbarMode(true, 2);
+        NsModePinned.Click += (_, _) => SetTaskbarMode(false, 0);
+        NsModeWin.Click += (_, _) => SetTaskbarMode(false, 1);
+        NsModeHover.Click += (_, _) => SetTaskbarMode(false, 2);
+
         CloseBtn.Click += (_, _) => Close();
         DoneBtn.Click += (_, _) => Close();
         ResetBtn.Click += (_, _) => ResetDefaults();
@@ -219,15 +231,16 @@ public partial class SettingsWindow : Window
     private void StartCapture(string target)
     {
         _capture = target;
-        if (target == "desktop")
-            HotkeyDesktopText.Text = "按下组合键…";
-        else
-            HotkeyTaskbarText.Text = "按下组合键…";
+        if (target == "desktop") HotkeyDesktopText.Text = "按下组合键…";
+        else if (target == "taskbar") HotkeyTaskbarText.Text = "按下组合键…";
+        else HotkeyRevealText.Text = "按下组合键…";
 
         HotkeyDesktopShell.BorderBrush = new SolidColorBrush(Color.FromArgb(
             (byte)(target == "desktop" ? 255 : 46), (byte)143, (byte)227, (byte)255));
         HotkeyTaskbarShell.BorderBrush = new SolidColorBrush(Color.FromArgb(
             (byte)(target == "taskbar" ? 255 : 46), (byte)143, (byte)227, (byte)255));
+        HotkeyRevealShell.BorderBrush = new SolidColorBrush(Color.FromArgb(
+            (byte)(target == "reveal" ? 255 : 46), (byte)143, (byte)227, (byte)255));
 
         Keyboard.Focus(this);
         Activate();
@@ -248,6 +261,7 @@ public partial class SettingsWindow : Window
             _capture = null;
             PaintHotkeyText(HotkeyDesktopText, _cfg.Hotkeys.HideDesktopIcons);
             PaintHotkeyText(HotkeyTaskbarText, _cfg.Hotkeys.HideTaskbar);
+            PaintHotkeyText(HotkeyRevealText, _cfg.Hotkeys.RevealTaskbar);
             StartCaptureDone();
             return;
         }
@@ -270,10 +284,15 @@ public partial class SettingsWindow : Window
             _cfg.Hotkeys.HideDesktopIcons = text;
             PaintHotkeyText(HotkeyDesktopText, text);
         }
-        else
+        else if (_capture == "taskbar")
         {
             _cfg.Hotkeys.HideTaskbar = text;
             PaintHotkeyText(HotkeyTaskbarText, text);
+        }
+        else
+        {
+            _cfg.Hotkeys.RevealTaskbar = text;
+            PaintHotkeyText(HotkeyRevealText, text);
         }
         _capture = null;
         StartCaptureDone();
@@ -285,23 +304,27 @@ public partial class SettingsWindow : Window
     {
         var desktop = target == null || target == "desktop";
         var taskbar = target == null || target == "taskbar";
+        var reveal = target == null || target == "reveal";
 
         if (desktop) _cfg.Hotkeys.HideDesktopIcons = "";
         if (taskbar) _cfg.Hotkeys.HideTaskbar = "";
+        if (reveal) _cfg.Hotkeys.RevealTaskbar = "";
 
         PaintHotkeyText(HotkeyDesktopText, _cfg.Hotkeys.HideDesktopIcons);
         PaintHotkeyText(HotkeyTaskbarText, _cfg.Hotkeys.HideTaskbar);
+        PaintHotkeyText(HotkeyRevealText, _cfg.Hotkeys.RevealTaskbar);
 
         _capture = null;
         StartCaptureDone();
         ApplyHotkeys();
-        ConfigStore.Log(target == null ? "快捷键：两个都清除" : $"快捷键：清除 {target}（另一个保留）");
+        ConfigStore.Log(target == null ? "快捷键：三个都清除" : $"快捷键：清除 {target}（其余保留）");
     }
 
     private void StartCaptureDone()
     {
         HotkeyDesktopShell.BorderBrush = new SolidColorBrush(Color.FromArgb(46, 255, 255, 255));
         HotkeyTaskbarShell.BorderBrush = new SolidColorBrush(Color.FromArgb(46, 255, 255, 255));
+        HotkeyRevealShell.BorderBrush = new SolidColorBrush(Color.FromArgb(46, 255, 255, 255));
     }
 
     private static void PaintHotkeyText(TextBlock text, string value)
@@ -415,6 +438,37 @@ public partial class SettingsWindow : Window
         _apply.Start();
     }
 
+    private void PaintTaskbarModes()
+    {
+        PaintMode(FsModePinned, FsModeWin, FsModeHover, Math.Clamp(_cfg.Taskbar.FullscreenMode, 0, 2));
+        PaintMode(NsModePinned, NsModeWin, NsModeHover, Math.Clamp(_cfg.Taskbar.NormalMode, 0, 2));
+    }
+
+    private static void PaintMode(Button first, Button second, Button third, int selected)
+    {
+        var buttons = new[] { first, second, third };
+        for (var i = 0; i < buttons.Length; i++)
+        {
+            var sel = i == selected;
+            buttons[i].Background = new SolidColorBrush(Color.FromArgb(
+                (byte)(sel ? 46 : 31), (byte)124, (byte)196, (byte)255));
+            buttons[i].BorderBrush = new SolidColorBrush(Color.FromArgb(
+                (byte)(sel ? 143 : 46), (byte)227, (byte)255, (byte)255));
+            buttons[i].Foreground = new SolidColorBrush(Colors.White);
+        }
+    }
+
+    private void SetTaskbarMode(bool fullscreen, int mode)
+    {
+        if (_init) return;
+        if (fullscreen) _cfg.Taskbar.FullscreenMode = mode;
+        else _cfg.Taskbar.NormalMode = mode;
+        PaintTaskbarModes();
+        _apply.Stop();
+        _apply.Start();
+        ConfigStore.Log($"设置：{(fullscreen ? "全屏占用" : "普通桌面")}时任务栏行为 = {mode}");
+    }
+
     private void ResetDefaults()
     {
         _init = true;
@@ -432,8 +486,13 @@ public partial class SettingsWindow : Window
 
         _cfg.Hotkeys.HideDesktopIcons = "Ctrl+Alt+D";
         _cfg.Hotkeys.HideTaskbar = "Ctrl+Alt+T";
+        _cfg.Hotkeys.RevealTaskbar = "Ctrl+Alt+G";
+        _cfg.Taskbar.FullscreenMode = 1;
+        _cfg.Taskbar.NormalMode = 0;
         PaintHotkeyText(HotkeyDesktopText, _cfg.Hotkeys.HideDesktopIcons);
         PaintHotkeyText(HotkeyTaskbarText, _cfg.Hotkeys.HideTaskbar);
+        PaintHotkeyText(HotkeyRevealText, _cfg.Hotkeys.RevealTaskbar);
+        PaintTaskbarModes();
         ApplyHotkeys();
 
         ConfigStore.Save(_cfg);

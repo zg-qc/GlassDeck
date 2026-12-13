@@ -1355,7 +1355,6 @@ public partial class LauncherWindow : Window
         var hwnd = new WindowInteropHelper(this).Handle;
         Native.SetWindowPos(hwnd, Native.HWND_NOTOPMOST, _dragBaseX + dx, _dragBaseY + dy, 0, 0,
             Native.SWP_NOSIZE | Native.SWP_NOACTIVATE);
-        RetargetGlass();          // 背景钉在桌面：窗口走到哪就看到哪一块
     }
 
     private void OnWindowMouseUp(object sender, MouseButtonEventArgs e)
@@ -1374,20 +1373,10 @@ public partial class LauncherWindow : Window
         _dragging = false;
         ReleaseMouseCapture();
         if (_dragMoved) SavePanelPosition();
-        RetargetGlass();          // 底图本来就钉在桌面上，收手只需同步一次，不必重截（不会闪）
     }
 
-    /// <summary>开始拖动：底图是"钉在桌面"的，不需要换纯色，只要保证 Viewbox 与当前位置同步</summary>
-    private void SuspendGlass()
-    {
-        if (BackdropService.Current != null) { RetargetGlass(); return; }
-        try
-        {
-            // 没抓到整屏底图（极少见）才退化成纯色，避免快照跟着窗口跑
-            GlassImage.Background = new SolidColorBrush(Color.FromArgb(255, 14, 18, 23));
-        }
-        catch { }
-    }
+    /// <summary>开始拖动：实时透明模式下没有快照底图需要暂停或换纯色，留空保持调用链兼容</summary>
+    private void SuspendGlass() { }
 
     // ---------------- 框选多选 ----------------
 
@@ -1529,9 +1518,6 @@ public partial class LauncherWindow : Window
         _cfg.Panel.X = r.Left;
         _cfg.Panel.Y = r.Top;
         ConfigStore.Save(_cfg);
-
-        // 只改背景图的取景框，不重截屏幕——重截会先把背景清空，拖动松手就会闪一下
-        RetargetGlass();
     }
 
     /// <summary>清掉记忆的位置，回到该屏居中</summary>
@@ -3394,57 +3380,12 @@ public partial class LauncherWindow : Window
 
     private void RefreshGlass()
     {
-        var oldBorder = Glass.BorderBrush;
-        // 先把底图摘掉再藏窗口，否则截到的是自己；Opacit=0 避免这 1~2 帧 DWM 给黑底
+        // 实时透明：面板背景不再截静态快照。旧版把桌面/壁纸冻成位图，换壁纸或全屏应用盖上来后，
+        // 面板后面还留着那张旧图，就是"残留的背景"。现在只保留一层随透明度滑杆变化的实时遮罩。
         GlassImage.Background = null;
-        Glass.BorderBrush = null;
-        var prevOpacity = Opacity;
-        Opacity = 0;
-        Host.Visibility = Visibility.Collapsed;
-
-        Dispatcher.BeginInvoke(new Action(() =>
-        {
-            try
-            {
-                var hwnd = new WindowInteropHelper(this).Handle;
-                var r = default(Native.RECT);
-                if (hwnd != IntPtr.Zero && Native.GetWindowRect(hwnd, out r))
-                {
-                    // 截整个虚拟桌面（含副屏）当"钉住的底"，之后面板移动只换 Viewbox
-                    var bd = BackdropService.Capture();
-                    GlassImage.Background = bd != null
-                        ? bd.BrushFor(r.Left, r.Top, r.Right - r.Left, r.Bottom - r.Top)
-                        : new SolidColorBrush(Color.FromArgb(232, 14, 18, 23));
-                    ApplyTint();      // 新底图要按当前透明度重新算浓淡
-                }
-                else
-                {
-                    GlassImage.Background = new SolidColorBrush(Color.FromArgb(232, 14, 18, 23));
-                }
-            }
-            catch (Exception ex)
-            {
-                ConfigStore.Log("面板快照失败：" + ex.Message);
-            }
-            finally
-            {
-                if (Glass.BorderBrush == null)
-                    Glass.BorderBrush = oldBorder ?? new SolidColorBrush(Color.FromArgb(80, 255, 255, 255));
-                Host.Visibility = Visibility.Visible;
-                Opacity = prevOpacity > 0 ? prevOpacity : 1;
-            }
-        }), System.Windows.Threading.DispatcherPriority.Background);
-    }
-
-    /// <summary>窗口矩形变了就重定向底图的 Viewbox（拖动时每帧调，背景钉在桌面上不跟窗口走）</summary>
-    private void RetargetGlass()
-    {
-        var bd = BackdropService.Current;
-        if (bd == null) return;
-        var hwnd = new WindowInteropHelper(this).Handle;
-        var r = default(Native.RECT);
-        if (hwnd == IntPtr.Zero || !Native.GetWindowRect(hwnd, out r)) return;
-        ScreenBackdrop.Retarget(GlassImage.Background, r.Left, r.Top, r.Right - r.Left, r.Bottom - r.Top, bd);
+        ApplyTint();
+        // 旧版靠截屏结束后的 finally 把窗口 Opacity 从 0 恢复到 1；实时透明不再截屏，这里直接显形
+        if (Opacity < 1) Opacity = 1;
     }
 
     /// <summary>设置窗拖动透明度滑杆时即时换遮罩（不重截背景，避免每拖一格都截屏）</summary>
@@ -3465,24 +3406,15 @@ public partial class LauncherWindow : Window
         Glass.BorderBrush = new SolidColorBrush(Color.FromArgb(80, 255, 255, 255));
     }
 
-    /// <summary>快照底图跟着透明度一起淡；很透的时候干脆不画，直接透出真实桌面（不会看到上一张壁纸）</summary>
+    /// <summary>实时透明模式：没有快照底图，底图层保持清空、不参与渲染</summary>
     private void ApplyGlassImageOpacity(double solid)
     {
-        if (GlassImage.Background == null) { GlassImage.Opacity = 1; return; }
-        if (_cfg.Panel.OpacityPercent >= 86) { GlassImage.Opacity = 0; return; }
-        GlassImage.Opacity = Math.Clamp(0.2 + 0.8 * solid, 0.12, 1);
+        GlassImage.Background = null;
+        GlassImage.Opacity = 0;
     }
 
-    /// <summary>壁纸变化后换上新底图（窗口已经在外面藏过一帧，这里只换 Brush）</summary>
-    public void ReloadBackdrop(ScreenBackdrop bd)
-    {
-        if (bd == null) return;
-        var hwnd = new WindowInteropHelper(this).Handle;
-        var r = default(Native.RECT);
-        if (hwnd == IntPtr.Zero || !Native.GetWindowRect(hwnd, out r)) return;
-        GlassImage.Background = bd.BrushFor(r.Left, r.Top, r.Right - r.Left, r.Bottom - r.Top);
-        ApplyTint();
-    }
+    /// <summary>壁纸刷新通知：实时透明模式下没有底图可换，留空保持接口兼容</summary>
+    public void ReloadBackdrop(ScreenBackdrop bd) { }
 
     /// <summary>给外部（脚本/测试）切换分类用</summary>
     public void SelectCategory(string category)

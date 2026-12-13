@@ -51,6 +51,12 @@ public partial class App : Application
         try { Hotkeys.Start(Cfg); }
         catch (Exception ex) { ConfigStore.Log("快捷键初始化失败：" + ex.Message); }
 
+        // 全屏避让针对的是系统任务栏：临时热键 / Win 键把被藏起来的任务栏叫出来（回调切回 UI 线程）
+        try { TaskbarGuard.Start(Cfg); }
+        catch (Exception ex) { ConfigStore.Log("任务栏避让初始化失败：" + ex.Message); }
+        Hotkeys.RevealTaskbarRequested += () => Dispatcher.BeginInvoke(new Action(() => TaskbarGuard.RevealTemporary()));
+        Hotkeys.WinKeyPressed += () => Dispatcher.BeginInvoke(new Action(() => TaskbarGuard.RevealTemporary()));
+
         // 换壁纸 / 切主题：静态快照必须重建，否则 Dock 和面板上还挂着上一张壁纸
         try
         {
@@ -77,6 +83,7 @@ public partial class App : Application
             ConfigStore.Log("UI 异常：" + ex.Exception);
             // 接管桌面期间出异常，先把系统桌面还回去，避免用户对着空桌面
             try { if (DesktopTakeover.IsActive) DesktopTakeover.Exit("UI 异常兜底"); } catch { }
+            try { TaskbarGuard.Restore(); } catch { }
             ex.Handled = true;
         };
 
@@ -85,6 +92,7 @@ public partial class App : Application
         {
             try { ConfigStore.Log("进程异常：" + ex.ExceptionObject); } catch { }
             try { DesktopTakeover.Shutdown("进程异常兜底"); } catch { }
+            try { TaskbarGuard.Restore(); } catch { }
         };
 
         if (startupMode) StartupGate.LowerPriority();
@@ -1091,6 +1099,7 @@ public partial class App : Application
     {
         NewIconPrompt.CloseIfOpen();      // 还开着分组提示卡就先关掉，别卡在模态循环里
         DesktopTakeover.Shutdown("用户退出程序");
+        TaskbarGuard.Restore();
         _dock?.Close();
         _tray?.Dispose();
         Shutdown();

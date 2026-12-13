@@ -141,12 +141,24 @@ public class DesktopLayerSettings
     public bool ShowBoxHeader { get; set; } = true;
 }
 
+public class TaskbarSettings
+{
+    /// <summary>
+    /// 系统任务栏行为：0=常驻显示；1=隐藏，仅 Win 键 / 临时热键唤出；2=自动隐藏，鼠标靠近或 Win 键 / 热键唤出。
+    /// 分别对「全屏应用占用」和「无全屏应用」两种前台状态生效。
+    /// </summary>
+    public int FullscreenMode { get; set; } = 1;
+    public int NormalMode { get; set; } = 0;
+}
+
 public class HotkeySettings
 {
     /// <summary>切换桌面图标显示/隐藏，形如 Ctrl+Alt+D；留空即不启用</summary>
     public string HideDesktopIcons { get; set; } = "Ctrl+Alt+D";
     /// <summary>切换任务栏显示/隐藏，形如 Ctrl+Alt+T；留空即不启用</summary>
     public string HideTaskbar { get; set; } = "Ctrl+Alt+T";
+    /// <summary>全屏占用时临时把系统任务栏叫出来，形如 Ctrl+Alt+G；留空即不启用</summary>
+    public string RevealTaskbar { get; set; } = "Ctrl+Alt+G";
 }
 
 public class Settings
@@ -176,5 +188,6 @@ public class Settings
     public UpdateSettings Update { get; set; } = new();
     public StartupSettings Startup { get; set; } = new();
     public HotkeySettings Hotkeys { get; set; } = new();
+    public TaskbarSettings Taskbar { get; set; } = new();
     public DesktopLayerSettings Desktop { get; set; } = new();
 }

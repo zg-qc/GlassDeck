@@ -126,31 +126,9 @@ public static class BackdropRefresh
         _busy = true;
         try
         {
-            var wins = new List<Window>();
-            var app = Application.Current;
-            if (app != null)
-                foreach (Window w in app.Windows)
-                    if (w.IsVisible) wins.Add(w);
-
-            var olds = wins.Select(w => w.Opacity).ToArray();
-            foreach (var w in wins) w.Opacity = 0;
-            Pump(60);                      // 让合成器真的把窗口摘掉一帧，否则会截到自己
-            var bd = BackdropService.Capture();
-            for (var i = 0; i < wins.Count; i++) wins[i].Opacity = olds[i];
-
-            foreach (var w in wins)
-            {
-                try
-                {
-                    switch (w)
-                    {
-                        case DockWindow d: d.ReloadBackdrop(bd); break;
-                        case LauncherWindow l: l.ReloadBackdrop(bd); break;
-                    }
-                }
-                catch (Exception ex) { ConfigStore.Log("换底图失败：" + ex.Message); }
-            }
-            ConfigStore.Log($"壁纸变化：底图已重建（{wins.Count} 个窗口）");
+            // 实时透明：底栏和主界面都不再使用桌面快照，换壁纸 / 切全屏应用都不需要重截，
+            // 也不再为了截屏临时把窗口 Opacity 藏到 0（那一下在旧机器上会闪）。
+            ConfigStore.Log("壁纸变化：实时透明，跳过快照重建");
         }
         catch (Exception ex)
         {
