@@ -855,12 +855,31 @@ public partial class DockWindow : Window
     }
 
     /// <summary>用物理像素把窗口钉到目标显示器的锚点上（绕开 DPI 换算的误差）</summary>
-    /// <summary>强制回到"屏幕中间底部"（设置里的"底部栏居中"、图标增减后都走这里）</summary>
-    public void RecenterOnScreen()
+    /// <summary>设置里的「底部栏居中」：只做水平居中，保留当前垂直位置和高度，不强制贴底</summary>
+    public void CenterHorizontally()
     {
-        _cfg.Placement.Anchor = "bottom-center";
-        SnapToMonitor();
+        var screen = PickScreen();
+        if (screen == null) return;
+
+        var hwnd = new WindowInteropHelper(this).Handle;
+        if (hwnd == IntPtr.Zero) return;
+        if (!Native.GetWindowRect(hwnd, out var r)) return;
+
+        var w = r.Right - r.Left;
+        var wa = screen.WorkingArea;
+        var x = wa.X + (wa.Width - w) / 2;
+
+        // r.Top 原样保留：垂直位置不动；NOSIZE 保证高度和宽度都不变
+        Native.SetWindowPos(hwnd, Native.HWND_NOTOPMOST,
+            x, r.Top, 0, 0, Native.SWP_NOSIZE | Native.SWP_NOACTIVATE);
+
+        _cfg.Placement.Anchor = "free";
+        var dpi = Native.GetDpiForWindow(hwnd);
+        var scale = dpi > 0 ? 96.0 / dpi : 1.0;
+        _cfg.Placement.DockLeft = x * scale;
+        _cfg.Placement.DockTop = Top;
         ConfigStore.Save(_cfg);
+        ConfigStore.Log("设置：底部栏水平居中，保留垂直位置");
     }
 
     private void SnapToMonitor()

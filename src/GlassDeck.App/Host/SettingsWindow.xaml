@@ -237,35 +237,40 @@
                             </StackPanel>
                         </Grid>
 
-                        <Grid Margin="0,10,0,0">
-                            <TextBlock Text="全屏应用时任务栏" Style="{StaticResource RowLabel}" FontSize="12.5"/>
-                            <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
-                                <Button x:Name="FsModePinned" Content="常驻" Tag="nodrag"
-                                        Style="{StaticResource FlatButton}" FontSize="11.5" Padding="10,4"
-                                        Margin="0,0,4,0" ToolTip="有全屏应用占用时，系统任务栏仍一直显示"/>
-                                <Button x:Name="FsModeWin" Content="Win唤出" Tag="nodrag"
-                                        Style="{StaticResource FlatButton}" FontSize="11.5" Padding="10,4"
-                                        Margin="0,0,4,0" ToolTip="隐藏任务栏；按 Win 键或下方临时热键才呼出"/>
-                                <Button x:Name="FsModeHover" Content="鼠标靠近" Tag="nodrag"
-                                        Style="{StaticResource FlatButton}" FontSize="11.5" Padding="10,4"
-                                        ToolTip="隐藏任务栏；鼠标贴到屏幕原任务栏边缘、Win 键或临时热键可呼出"/>
-                            </StackPanel>
-                        </Grid>
+                        <Border Background="#1FFFFFFF" CornerRadius="10" Padding="8,10,8,10" Margin="0,10,0,0"
+                                BorderThickness="1" BorderBrush="#2EFFFFFF">
+                            <StackPanel>
+                                <Grid>
+                                    <TextBlock Text="全屏应用时任务栏" Style="{StaticResource RowLabel}" FontSize="12.5"/>
+                                    <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+                                        <Button x:Name="FsModePinned" Content="常驻" Tag="nodrag"
+                                                Style="{StaticResource FlatButton}" FontSize="11.5" Padding="10,4"
+                                                Margin="0,0,4,0" ToolTip="有全屏应用占用时，系统任务栏仍一直显示"/>
+                                        <Button x:Name="FsModeWin" Content="Win唤出" Tag="nodrag"
+                                                Style="{StaticResource FlatButton}" FontSize="11.5" Padding="10,4"
+                                                Margin="0,0,4,0" ToolTip="隐藏任务栏；按 Win 键或下方临时热键才呼出"/>
+                                        <Button x:Name="FsModeHover" Content="鼠标靠近" Tag="nodrag"
+                                                Style="{StaticResource FlatButton}" FontSize="11.5" Padding="10,4"
+                                                ToolTip="隐藏任务栏；鼠标贴到屏幕原任务栏边缘、Win 键或临时热键可呼出"/>
+                                    </StackPanel>
+                                </Grid>
 
-                        <Grid Margin="0,10,0,0">
-                            <TextBlock Text="无全屏应用时任务栏" Style="{StaticResource RowLabel}" FontSize="12.5"/>
-                            <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
-                                <Button x:Name="NsModePinned" Content="常驻" Tag="nodrag"
-                                        Style="{StaticResource FlatButton}" FontSize="11.5" Padding="10,4"
-                                        Margin="0,0,4,0" ToolTip="普通桌面状态下，系统任务栏一直显示"/>
-                                <Button x:Name="NsModeWin" Content="Win唤出" Tag="nodrag"
-                                        Style="{StaticResource FlatButton}" FontSize="11.5" Padding="10,4"
-                                        Margin="0,0,4,0" ToolTip="隐藏任务栏；按 Win 键或下方临时热键才呼出"/>
-                                <Button x:Name="NsModeHover" Content="鼠标靠近" Tag="nodrag"
-                                        Style="{StaticResource FlatButton}" FontSize="11.5" Padding="10,4"
-                                        ToolTip="隐藏任务栏；鼠标贴到屏幕原任务栏边缘、Win 键或临时热键可呼出"/>
+                                <Grid Margin="0,10,0,0">
+                                    <TextBlock Text="无全屏应用时任务栏" Style="{StaticResource RowLabel}" FontSize="12.5"/>
+                                    <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+                                        <Button x:Name="NsModePinned" Content="常驻" Tag="nodrag"
+                                                Style="{StaticResource FlatButton}" FontSize="11.5" Padding="10,4"
+                                                Margin="0,0,4,0" ToolTip="普通桌面状态下，系统任务栏一直显示"/>
+                                        <Button x:Name="NsModeWin" Content="Win唤出" Tag="nodrag"
+                                                Style="{StaticResource FlatButton}" FontSize="11.5" Padding="10,4"
+                                                Margin="0,0,4,0" ToolTip="隐藏任务栏；按 Win 键或下方临时热键才呼出"/>
+                                        <Button x:Name="NsModeHover" Content="鼠标靠近" Tag="nodrag"
+                                                Style="{StaticResource FlatButton}" FontSize="11.5" Padding="10,4"
+                                                ToolTip="隐藏任务栏；鼠标贴到屏幕原任务栏边缘、Win 键或临时热键可呼出"/>
+                                    </StackPanel>
+                                </Grid>
                             </StackPanel>
-                        </Grid>
+                        </Border>
 
                         <Grid Margin="0,10,0,0">
                             <TextBlock Text="临时唤出任务栏热键" Style="{StaticResource RowLabel}" FontSize="12.5"/>

@@ -60,6 +60,7 @@ internal static class Native
     [DllImport("user32.dll")] internal static extern bool IsWindowVisible(IntPtr hWnd);
     [DllImport("psapi.dll")] internal static extern bool EmptyWorkingSet(IntPtr hProcess);
     [DllImport("user32.dll")] internal static extern bool GetWindowRect(IntPtr hWnd, out RECT r);
+    [DllImport("user32.dll")] internal static extern bool IsZoomed(IntPtr hWnd);
     [DllImport("user32.dll")] internal static extern IntPtr GetForegroundWindow();
     [DllImport("user32.dll")] internal static extern bool SetWindowPos(IntPtr hWnd, IntPtr after, int x, int y, int cx, int cy, uint flags);
     [DllImport("user32.dll")] internal static extern uint GetDpiForWindow(IntPtr hWnd);
@@ -107,6 +108,7 @@ internal static class Native
     internal const long WS_SYSMENU = 0x00080000L;
     internal const long WS_MINIMIZEBOX = 0x00020000L;
     internal const long WS_MAXIMIZEBOX = 0x00010000L;
+    internal const long WS_CAPTION = 0x00C00000L;
     internal const int SW_RESTORE = 9;
     /// <summary>点击不激活：窗口不会因为被点而冒到前面，也不抢焦点</summary>
     internal const int WS_EX_NOACTIVATE = 0x08000000;
@@ -115,6 +117,13 @@ internal static class Native
     internal const int SW_SHOWNOACTIVATE = 4;
     internal const int SW_HIDE = 0;
     internal const int SW_SHOW = 5;
+    /// <summary>显示窗口但不激活：恢复任务栏时避免抢焦点并强制 XAML 岛重排</summary>
+    internal const int SW_SHOWNA = 8;
+
+    [DllImport("user32.dll")] internal static extern bool RedrawWindow(IntPtr hWnd, IntPtr lprcUpdate, IntPtr hrgnUpdate, uint flags);
+    internal const uint RDW_INVALIDATE = 0x0001;
+    internal const uint RDW_UPDATENOW = 0x0100;
+    internal const uint RDW_ALLCHILDREN = 0x0080;
 
     // ---- 热键 / 桌面图标 / 任务栏 ----
     internal const uint WM_COMMAND = 0x0111;

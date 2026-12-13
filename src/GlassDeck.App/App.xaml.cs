@@ -606,7 +606,7 @@ public partial class App : Application
             () => _dock?.ApplyDockSettings(),          // 图标大小 / 最大数量 → 立即重排 Dock
             () => _dock?.ApplyTintNow(),               // 底部栏背景透明度 → 立即套用
             () => _launcher?.ApplyTintFromConfig(),    // 主界面透明度 → 立即换遮罩
-            () => _dock?.RecenterOnScreen(),           // 设置里的「底部栏居中」
+            () => _dock?.CenterHorizontally(),          // 设置里的「底部栏居中」：只水平居中
             () => RecenterPanel(),                     // 设置里的「主界面居中」
             CheckUpdate,                               // 设置里的「立即检查更新」
             screen);
