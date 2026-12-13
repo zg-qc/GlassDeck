@@ -1,4 +1,4 @@
-# 清理 GitHub 上的旧 Release（默认只保留最新一版，连标签一起删）
+﻿# 清理 GitHub 上的旧 Release（默认只保留最新一版，连标签一起删）
 # 用法：
 #   pwsh -File tools\clean-releases.ps1                      # 只保留最新一版
 #   pwsh -File tools\clean-releases.ps1 -Keep 1.0.9          # 指定保留 1.0.9
