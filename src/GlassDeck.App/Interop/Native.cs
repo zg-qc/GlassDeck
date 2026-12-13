@@ -98,6 +98,7 @@ internal static class Native
     internal static readonly IntPtr HWND_BOTTOM = new IntPtr(1);
     internal const uint SWP_NOSIZE = 0x0001;
     internal const uint SWP_NOMOVE = 0x0002;
+    internal const uint SWP_NOZORDER = 0x0004;
     internal const uint SWP_NOACTIVATE = 0x0010;
     internal const uint SWP_HIDEWINDOW = 0x0080;
     internal const uint SWP_SHOWWINDOW = 0x0040;
@@ -121,6 +122,8 @@ internal static class Native
     internal const int SW_SHOWNA = 8;
 
     [DllImport("user32.dll")] internal static extern bool RedrawWindow(IntPtr hWnd, IntPtr lprcUpdate, IntPtr hrgnUpdate, uint flags);
+    [DllImport("user32.dll")] internal static extern int SetWindowRgn(IntPtr hWnd, IntPtr hRgn, bool bRedraw);
+    [DllImport("gdi32.dll")] internal static extern IntPtr CreateRectRgn(int x1, int y1, int x2, int y2);
     internal const uint RDW_INVALIDATE = 0x0001;
     internal const uint RDW_UPDATENOW = 0x0100;
     internal const uint RDW_ALLCHILDREN = 0x0080;

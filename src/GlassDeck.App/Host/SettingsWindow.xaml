@@ -237,9 +237,29 @@
                             </StackPanel>
                         </Grid>
 
+                        <Grid Margin="0,10,0,0">
+                            <TextBlock Text="循环任务栏模式" Style="{StaticResource RowLabel}" FontSize="12.5"/>
+                            <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+                                <Button x:Name="CycleModeClear" Content="清除"
+                                        Style="{StaticResource FlatButton}" FontSize="11.5"
+                                        Padding="10,4" Margin="0,0,8,0" VerticalAlignment="Center"
+                                        Tag="nodrag" ToolTip="只清除这一个快捷键"/>
+                                <Border x:Name="CycleModeShell" Tag="nodrag"
+                                        Background="#1FFFFFFF" CornerRadius="8" BorderThickness="1"
+                                        BorderBrush="#2EFFFFFF" Padding="12,5" MinWidth="146" Cursor="Hand"
+                                        ToolTip="按当前是全屏还是普通桌面，循环切换对应任务栏模式：常驻 → Win 唤出 → 鼠标靠近">
+                                    <TextBlock x:Name="CycleModeText" Text="Ctrl+Alt+N" FontSize="12.5"
+                                               Foreground="#E6FFFFFF" HorizontalAlignment="Center"/>
+                                </Border>
+                            </StackPanel>
+                        </Grid>
+
                         <Border Background="#1FFFFFFF" CornerRadius="10" Padding="8,10,8,10" Margin="0,10,0,0"
                                 BorderThickness="1" BorderBrush="#2EFFFFFF">
                             <StackPanel>
+                                <CheckBox x:Name="AutoDetectCheckBox"
+                                          Content="自动识别全屏（关闭后由快捷键手动控制）"
+                                          FontSize="12.5" Foreground="#BFFFFFFF" Margin="0,0,0,10" Tag="nodrag"/>
                                 <Grid>
                                     <TextBlock Text="全屏应用时任务栏" Style="{StaticResource RowLabel}" FontSize="12.5"/>
                                     <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">

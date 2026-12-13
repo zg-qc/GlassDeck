@@ -149,6 +149,10 @@ public class TaskbarSettings
     /// </summary>
     public int FullscreenMode { get; set; } = 1;
     public int NormalMode { get; set; } = 0;
+    /// <summary>关闭自动识别后的手动互斥模式：0=常驻；1=隐藏；2=Win 唤出；3=鼠标靠近唤出</summary>
+    public int ManualMode { get; set; } = 0;
+    /// <summary>打开：按前台是否全屏自动选择对应任务栏模式；关闭：不自动避让，任务栏由快捷键手动控制</summary>
+    public bool AutoDetect { get; set; } = true;
 }
 
 public class HotkeySettings
@@ -159,6 +163,8 @@ public class HotkeySettings
     public string HideTaskbar { get; set; } = "Ctrl+Alt+T";
     /// <summary>全屏占用时临时把系统任务栏叫出来，形如 Ctrl+Alt+G；留空即不启用</summary>
     public string RevealTaskbar { get; set; } = "Ctrl+Alt+G";
+    /// <summary>按当前前台状态循环切换任务栏模式：常驻 → Win 唤出 → 鼠标靠近；留空即不启用</summary>
+    public string CycleTaskbarMode { get; set; } = "Ctrl+Alt+N";
 }
 
 public class Settings

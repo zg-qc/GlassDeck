@@ -16,6 +16,7 @@ public static class Hotkeys
     private const int IdDesktopIcons = 0x9001;
     private const int IdTaskbar = 0x9002;
     private const int IdRevealTaskbar = 0x9003;
+    private const int IdCycleTaskbarMode = 0x9004;
 
     private static HwndSource _src;
     private static Settings _cfg;
@@ -25,6 +26,8 @@ public static class Hotkeys
 
     /// <summary>全局热键：全屏占用时把系统任务栏临时叫出来</summary>
     public static event Action RevealTaskbarRequested;
+    /// <summary>全局热键：按当前前台状态循环切换任务栏模式</summary>
+    public static event Action CycleTaskbarModeRequested;
     /// <summary>只观察、不拦截：按下左右 Win 键时通知一次，由任务栏避让逻辑决定要不要临时呼出</summary>
     public static event Action WinKeyPressed;
 
@@ -60,11 +63,13 @@ public static class Hotkeys
         Native.UnregisterHotKey(_src.Handle, IdDesktopIcons);
         Native.UnregisterHotKey(_src.Handle, IdTaskbar);
         Native.UnregisterHotKey(_src.Handle, IdRevealTaskbar);
+        Native.UnregisterHotKey(_src.Handle, IdCycleTaskbarMode);
 
         var parts = new List<string>();
         parts.Add(Register(IdDesktopIcons, cfg.Hotkeys.HideDesktopIcons, "桌面图标"));
         parts.Add(Register(IdTaskbar, cfg.Hotkeys.HideTaskbar, "任务栏"));
         parts.Add(Register(IdRevealTaskbar, cfg.Hotkeys.RevealTaskbar, "临时显示任务栏"));
+        parts.Add(Register(IdCycleTaskbarMode, cfg.Hotkeys.CycleTaskbarMode, "循环任务栏模式"));
 
         Status = string.Join("　·　", parts);
         ConfigStore.Log("快捷键：" + Status);
@@ -89,6 +94,7 @@ public static class Hotkeys
         if (id == IdDesktopIcons) ToggleDesktopIcons();
         else if (id == IdTaskbar) ToggleTaskbar();
         else if (id == IdRevealTaskbar) RevealTaskbarRequested?.Invoke();
+        else if (id == IdCycleTaskbarMode) CycleTaskbarModeRequested?.Invoke();
         handled = true;
         return IntPtr.Zero;
     }
@@ -191,40 +197,11 @@ public static class Hotkeys
         return Native.FindWindowEx(defView, IntPtr.Zero, "SysListView32", null);
     }
 
-    private static bool _taskbarHidden;
-
-    /// <summary>切换任务栏显示：主任务栏 + 各副屏任务栏一起收/放</summary>
+    /// <summary>切换常驻 / 纯隐藏；自动识别开启时由 TaskbarGuard 判定为无效</summary>
     public static bool ToggleTaskbar()
     {
-        var trays = TrayWindows();
-        if (trays.Count == 0)
-        {
-            ConfigStore.Log("快捷键：找不到任务栏窗口");
-            return false;
-        }
-
-        // 任务栏被隐藏后 IsWindowVisible 仍报 true（Explorer 只把它挪走），
-        // 所以状态自己记，别去问系统
-        var hide = !_taskbarHidden;
-        foreach (var h in trays) Native.ShowWindow(h, hide ? Native.SW_HIDE : Native.SW_SHOW);
-        _taskbarHidden = hide;
-        ConfigStore.Log($"快捷键：{(hide ? "隐藏" : "显示")}任务栏（{trays.Count} 个）");
+        TaskbarGuard.ToggleResidentHidden();
         return true;
-    }
-
-    /// <summary>用户是否用手动热键把任务栏藏了：全屏避让逻辑不覆盖这个状态</summary>
-    public static bool ManualTaskbarHidden => _taskbarHidden;
-
-    private static List<IntPtr> TrayWindows()
-    {
-        var list = new List<IntPtr>();
-        EnumWindows((h, _) =>
-        {
-            var cls = ClassOf(h);
-            if (cls == "Shell_TrayWnd" || cls == "Shell_SecondaryTrayWnd") list.Add(h);
-            return true;
-        }, IntPtr.Zero);
-        return list;
     }
 
     // ---------------- 解析 / 格式化 ----------------

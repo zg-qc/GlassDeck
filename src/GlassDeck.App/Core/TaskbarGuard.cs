@@ -19,6 +19,7 @@ public static class TaskbarGuard
     private static bool _started;
     /// <summary>当前这些任务栏窗口是不是我们避让逻辑藏起来的（区别于用户手动用热键藏任务栏）</summary>
     private static readonly HashSet<IntPtr> _hiddenTrays = new();
+    private static int? _taskbarHeight;
     /// <summary>被 Win 键 / 临时热键呼出后，保持显示到这个时刻为止</summary>
     private static DateTime _revealedUntil = DateTime.MinValue;
 
@@ -34,8 +35,14 @@ public static class TaskbarGuard
         _timer.Tick += OnTick;
         _timer.Start();
 
-        // 上次退出前若任务栏子窗口被隐藏过，启动时先把整棵任务栏树恢复显示，避免启动后只剩一条边框
-        foreach (var tray in TrayWindows()) ShowTaskbarTree(tray);
+        // 上次退出前若任务栏子窗口被隐藏过，启动时先把整棵任务栏树恢复显示并归位，
+        // 避免只 ShowWindow 后窗口仍被 Windows 挪到屏幕外，主屏只剩一条残留线
+        foreach (var tray in TrayWindows())
+        {
+            RecordHealthyHeight(tray);
+            RestoreTrayRegion(tray);
+            ShowTaskbarTree(tray);
+        }
 
         ConfigStore.Log("任务栏避让：已启动（全屏 / 普通桌面行为由设置项决定）");
     }
@@ -43,17 +50,132 @@ public static class TaskbarGuard
     /// <summary>Win 键或临时热键：把被避让藏起来的系统任务栏显出来，并留一段停留时间</summary>
     public static void RevealTemporary()
     {
+        if (_cfg != null && !_cfg.Taskbar.AutoDetect)
+        {
+            var manual = Math.Clamp(_cfg.Taskbar.ManualMode, 0, 3);
+            if (manual is 0 or 1) return;   // 常驻不需要呼出；纯隐藏模式不接受 Win / 热键临时呼出
+        }
+
         var delay = _cfg == null ? 900 : Math.Max(900, _cfg.Dock.AutoHideDelayMs);
         _revealedUntil = DateTime.Now.AddMilliseconds(delay);
         foreach (var tray in TrayWindows()) ShowTray(tray);
         ConfigStore.Log("任务栏避让：快捷键 / Win 键临时呼出");
     }
 
+    /// <summary>自动识别开启时循环快捷键无效；关闭后在 Win 唤出 / 鼠标靠近之间互斥切换</summary>
+    public static void CycleCurrentMode()
+    {
+        if (_cfg == null) return;
+        if (_cfg.Taskbar.AutoDetect)
+        {
+            ConfigStore.Log("任务栏：自动识别开启，循环任务栏模式快捷键无效");
+            return;
+        }
+
+        // 手动控制下：循环键只负责 Win 唤出 ↔ 鼠标靠近；常驻 / 隐藏由显示隐藏键负责
+        var manual = Math.Clamp(_cfg.Taskbar.ManualMode, 0, 3);
+        SetManualMode(manual == 3 ? 2 : 3);
+    }
+
+    /// <summary>手动控制下，显示/隐藏快捷键只在常驻和隐藏之间互斥切换；自动识别开启时无效</summary>
+    public static void ToggleResidentHidden()
+    {
+        if (_cfg == null) return;
+        if (_cfg.Taskbar.AutoDetect)
+        {
+            ConfigStore.Log("任务栏：自动识别开启，隐藏/显示任务栏快捷键无效");
+            return;
+        }
+
+        var manual = Math.Clamp(_cfg.Taskbar.ManualMode, 0, 3);
+        SetManualMode(manual == 1 ? 0 : 1);
+    }
+
+    private static void SetManualMode(int mode)
+    {
+        _cfg.Taskbar.ManualMode = Math.Clamp(mode, 0, 3);
+        ConfigStore.Save(_cfg);
+        ConfigStore.Log($"任务栏手动模式：{ManualModeName(_cfg.Taskbar.ManualMode)}");
+        ApplyManualMode();
+    }
+
+    private static string ManualModeName(int mode) => mode switch
+    {
+        0 => "常驻",
+        1 => "隐藏",
+        2 => "Win 唤出",
+        3 => "鼠标靠近",
+        _ => "未知"
+    };
+
+    /// <summary>手动热键显示任务栏后，也把可能被挪偏的任务栏窗口归位，避免主屏残留一条线</summary>
+    public static void FixTrayPositions()
+    {
+        foreach (var tray in TrayWindows()) FixTrayPosition(tray);
+    }
+
+    private static void RecordHealthyHeight(IntPtr tray)
+    {
+        try
+        {
+            if (!Native.GetWindowRect(tray, out var r)) return;
+            var b = System.Windows.Forms.Screen.FromHandle(tray).Bounds;
+            var h = r.Bottom - r.Top;
+            if (h is >= 36 and <= 64 && r.Right - r.Left >= 200 && Math.Abs(r.Bottom - b.Bottom) <= 2)
+                _taskbarHeight = h;
+        }
+        catch { /* 高度取不到时用 48 兜底 */ }
+    }
+
+    private static Native.RECT NormalRect(IntPtr tray)
+    {
+        var b = System.Windows.Forms.Screen.FromHandle(tray).Bounds;
+        var h = _taskbarHeight ?? 48;
+        return new Native.RECT { Left = b.Left, Top = b.Bottom - h, Right = b.Right, Bottom = b.Bottom };
+    }
+
+    private static void FixTrayPosition(IntPtr tray)
+    {
+        try
+        {
+            var r = NormalRect(tray);
+            Native.SetWindowPos(tray, IntPtr.Zero, r.Left, r.Top, r.Right - r.Left, r.Bottom - r.Top,
+                Native.SWP_NOZORDER | Native.SWP_NOACTIVATE);
+        }
+        catch { /* 归位失败不阻断避让逻辑 */ }
+    }
+
+    private static void HideTrayRegion(IntPtr tray)
+    {
+        try
+        {
+            RecordHealthyHeight(tray);
+            // 空区域只裁剪绘制和命中测试，不把 WS_VISIBLE 置 false，XAML 岛不会被系统销毁重排
+            var empty = Native.CreateRectRgn(0, 0, 0, 0);
+            Native.SetWindowRgn(tray, empty, true);
+        }
+        catch { /* 区域裁剪失败不阻断避让逻辑 */ }
+    }
+
+    private static void RestoreTrayRegion(IntPtr tray)
+    {
+        try
+        {
+            Native.SetWindowRgn(tray, IntPtr.Zero, true);
+            FixTrayPosition(tray);
+        }
+        catch { /* 恢复区域失败不阻断避让逻辑 */ }
+    }
+
     private static void OnTick(object sender, EventArgs e)
     {
         try
         {
-            if (Hotkeys.ManualTaskbarHidden) return;   // 用户用热键手动藏的，避让逻辑不抢
+            if (_cfg != null && !_cfg.Taskbar.AutoDetect)
+            {
+                ApplyManualMode();   // 关闭自动识别后，由常驻 / 隐藏 / Win 唤出 / 鼠标靠近四种互斥模式接管
+                return;
+            }
 
             var trays = TrayWindows();
             if (trays.Count == 0) return;
@@ -83,10 +205,40 @@ public static class TaskbarGuard
         }
     }
 
+    private static void ApplyManualMode()
+    {
+        var trays = TrayWindows();
+        if (trays.Count == 0) return;
+
+        var mode = _cfg == null ? 0 : Math.Clamp(_cfg.Taskbar.ManualMode, 0, 3);
+        var temporarilyShown = DateTime.Now < _revealedUntil;
+        var hover = mode == 3 && CursorNearAny(trays);
+        if (hover) _revealedUntil = DateTime.Now.AddSeconds(1.0);
+
+        // 0=常驻；1=纯隐藏；2=Win / 临时热键唤出；3=鼠标靠近或 Win / 临时热键唤出
+        var shouldHide = mode switch
+        {
+            1 => true,
+            2 => !temporarilyShown,
+            3 => !temporarilyShown && !hover,
+            _ => false
+        };
+
+        foreach (var tray in trays)
+        {
+            if (shouldHide) HideTray(tray);
+            else ShowTray(tray);
+        }
+    }
+
     /// <summary>退出 / 崩溃兜底：把避让逻辑藏起来的系统任务栏恢复，不能留给用户看不见的任务栏</summary>
     public static void Restore()
     {
-        foreach (var tray in _hiddenTrays) ShowTaskbarTree(tray);
+        foreach (var tray in _hiddenTrays)
+        {
+            RestoreTrayRegion(tray);
+            ShowTaskbarTree(tray);
+        }
         if (_hiddenTrays.Count > 0)
             ConfigStore.Log("任务栏避让：退出时已恢复系统任务栏");
         _hiddenTrays.Clear();
@@ -95,13 +247,14 @@ public static class TaskbarGuard
     private static void HideTray(IntPtr tray)
     {
         if (!_hiddenTrays.Add(tray)) return;
-        Native.ShowWindow(tray, Native.SW_HIDE);
+        HideTrayRegion(tray);
         ConfigStore.Log("任务栏避让：前台全屏占用，已隐藏该显示器任务栏");
     }
 
     private static void ShowTray(IntPtr tray)
     {
         if (!_hiddenTrays.Remove(tray)) return;
+        RestoreTrayRegion(tray);
         ShowTaskbarTree(tray);
     }
 

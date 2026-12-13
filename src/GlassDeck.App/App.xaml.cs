@@ -55,6 +55,7 @@ public partial class App : Application
         try { TaskbarGuard.Start(Cfg); }
         catch (Exception ex) { ConfigStore.Log("任务栏避让初始化失败：" + ex.Message); }
         Hotkeys.RevealTaskbarRequested += () => Dispatcher.BeginInvoke(new Action(() => TaskbarGuard.RevealTemporary()));
+        Hotkeys.CycleTaskbarModeRequested += () => Dispatcher.BeginInvoke(new Action(() => TaskbarGuard.CycleCurrentMode()));
         Hotkeys.WinKeyPressed += () => Dispatcher.BeginInvoke(new Action(() => TaskbarGuard.RevealTemporary()));
 
         // 换壁纸 / 切主题：静态快照必须重建，否则 Dock 和面板上还挂着上一张壁纸
