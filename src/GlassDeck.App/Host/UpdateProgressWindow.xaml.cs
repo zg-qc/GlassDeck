@@ -91,7 +91,7 @@ public partial class UpdateProgressWindow : Window
             return;
         }
         HeadText.Text = "正在安装更新";
-        SubText.Text = "GlassDeck 即将退出，更新器会替换文件并自动重新启动。";
+        SubText.Text = "即将退出，替换文件后自动重启。";
         Bar.Value = 1;
         PercentText.Text = "100%";
         CancelBtn.Visibility = Visibility.Collapsed;

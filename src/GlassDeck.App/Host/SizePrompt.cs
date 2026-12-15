@@ -72,7 +72,7 @@ internal static class SizePrompt
 
         stack.Children.Add(new TextBlock
         {
-            Text = "左边填列数、右边填行数（1–6）；行填 0 = 按成员数自动算",
+            Text = "列数 × 行数（1–6），行填 0 = 自动",
             Foreground = new SolidColorBrush(Color.FromArgb(150, 255, 255, 255)),
             FontSize = 11,
             TextWrapping = TextWrapping.Wrap,
