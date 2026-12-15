@@ -42,7 +42,7 @@ internal static class SizePrompt
         var stack = new StackPanel();
         stack.Children.Add(new TextBlock
         {
-            Text = "文件夹大小",
+            Text = "框栏大小",
             Foreground = Brushes.White,
             FontSize = 14,
             FontWeight = FontWeights.SemiBold,

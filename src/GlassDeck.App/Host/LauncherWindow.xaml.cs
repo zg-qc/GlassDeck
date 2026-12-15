@@ -497,7 +497,7 @@ public partial class LauncherWindow : Window
         {
             _dialogOpen = true;
             GlassDialog.Info(this, "这个拖不进来",
-                "桌面上的文件、文件夹、快捷方式都可以拖进来；这里只挡了系统占位文件（desktop.ini、Thumbs.db、Office 临时文件）。");
+                "支持文件、文件夹、快捷方式。系统占位文件（desktop.ini 等）会被忽略。");
             _dialogOpen = false;
             return;
         }
@@ -653,9 +653,9 @@ public partial class LauncherWindow : Window
             Margin = new Thickness(0, 0, 8, 6),
             Tag = key,
             ToolTip = isSystem
-                ? "系统工具：按住拖动可以换位置（这里放的是桌面上没有图标的程序）"
+                ? "系统工具（可拖动排序）"
                 : isGroup && !isUngrouped
-                    ? "把应用拖到这里归类；按住拖动可以调整分组顺序"
+                    ? "拖动图标到这里归类"
                     : null
         };
         chip.Click += OnChipClick;
@@ -754,7 +754,7 @@ public partial class LauncherWindow : Window
                 menu.Items.Add(miRight);
                 menu.Items.Add(Sep());
             }
-            var miNewGroup = new MenuItem { Header = "新建分组…" };
+            var miNewGroup = new MenuItem { Header = "新建分组" };
             miNewGroup.Click += (_, _) => CreateNewGroup();
             menu.Items.Add(miNewGroup);
             if (!isSystem && !isUngrouped)
@@ -944,9 +944,7 @@ public partial class LauncherWindow : Window
             PinGlyph.Foreground = new SolidColorBrush(on
                 ? Color.FromArgb(0xFF, 0xE8, 0xF8, 0xFF)
                 : Color.FromArgb(0xE6, 0xFF, 0xFF, 0xFF));
-        PinButton.ToolTip = on
-            ? "已固定：位置会被记住，左键在空白处可框选、右键批量操作；再点一次解除"
-            : "固定主界面：固定后位置会被记住，左键在空白处可框选";
+        PinButton.ToolTip = on ? "已固定（点一下解除）" : "固定主界面";
     }
 
     private void OnPinClick(object sender, RoutedEventArgs e)
@@ -976,7 +974,7 @@ public partial class LauncherWindow : Window
     private void CreateNewGroup()
     {
         _dialogOpen = true;
-        var name = TextPrompt.Ask(this, "新建分组", "给分组起个名字（例如 游戏 / 办公 / 影音），建好后把应用拖到它上面即可归类");
+        var name = TextPrompt.Ask(this, "新建分组", "名字：");
         _dialogOpen = false;
         if (string.IsNullOrWhiteSpace(name)) return;
 
@@ -985,14 +983,14 @@ public partial class LauncherWindow : Window
             string.Equals(name, AppGrouper.Ungrouped, StringComparison.OrdinalIgnoreCase))
         {
             _dialogOpen = true;
-            GlassDialog.Info(this, "这个名字不能用", "「系统工具」和「未分组」是内置分组，换一个名字吧。");
+            GlassDialog.Info(this, "这个名字不能用", "「系统工具」「未分组」是内置分组。");
             _dialogOpen = false;
             return;
         }
         if ((_cfg.Groups ?? new List<string>()).Any(g => string.Equals(g, name, StringComparison.OrdinalIgnoreCase)))
         {
             _dialogOpen = true;
-            GlassDialog.Info(this, "已经有同名分组", $"「{name}」已经存在，换一个名字吧。");
+            GlassDialog.Info(this, "已有同名分组", "换个名字。");
             _dialogOpen = false;
             return;
         }
@@ -1012,7 +1010,7 @@ public partial class LauncherWindow : Window
         _dialogOpen = true;
         var answer = GlassDialog.Confirm(this,
             $"删除分组「{name}」？",
-            $"该组的 {count} 个图标会移到「未分组」。",
+            $"{count} 个图标会移到「未分组」。",
             "确定", "取消");
         _dialogOpen = false;
         if (!answer) return;
@@ -1032,7 +1030,7 @@ public partial class LauncherWindow : Window
     private void RenameGroup(string oldName)
     {
         _dialogOpen = true;
-        var input = TextPrompt.Ask(this, "重命名分组", $"把「{oldName}」改成：", oldName);
+        var input = TextPrompt.Ask(this, "重命名分组", "新名字：", oldName);
         _dialogOpen = false;
         if (input == null) return;
 
@@ -1043,7 +1041,7 @@ public partial class LauncherWindow : Window
             string.Equals(newName, AppGrouper.Ungrouped, StringComparison.OrdinalIgnoreCase))
         {
             _dialogOpen = true;
-            GlassDialog.Info(this, "这个名字不能用", "「系统工具」和「未分组」是内置分组，换一个名字吧。");
+            GlassDialog.Info(this, "这个名字不能用", "「系统工具」「未分组」是内置分组。");
             _dialogOpen = false;
             return;
         }
@@ -1052,7 +1050,7 @@ public partial class LauncherWindow : Window
         if (list.Any(g => string.Equals(g, newName, StringComparison.OrdinalIgnoreCase)))
         {
             _dialogOpen = true;
-            GlassDialog.Info(this, "已经有同名分组", $"「{newName}」已经存在，换一个名字吧。");
+            GlassDialog.Info(this, "已有同名分组", "换个名字。");
             _dialogOpen = false;
             return;
         }
@@ -1121,12 +1119,12 @@ public partial class LauncherWindow : Window
         if (!string.IsNullOrEmpty(q))
         {
             EmptyHintTitle.Text = "没有匹配的图标";
-            EmptyHintSub.Text = "换个关键词试试，或者按 Esc 清空搜索";
+            EmptyHintSub.Text = "换关键词，或按 Esc 清空";
         }
         else
         {
             EmptyHintTitle.Text = "这里还没有图标";
-            EmptyHintSub.Text = "把文件、文件夹或快捷方式拖进来\n右键空白处可以新建分组";
+            EmptyHintSub.Text = "拖文件进来\n右键可新建分组";
         }
     }
 
@@ -1620,8 +1618,8 @@ public partial class LauncherWindow : Window
         _selBlock = null;
 
         CountText.Text = _cfg.Panel.Locked
-            ? $"{_items.Count} 项 ｜ 单击选中 · 双击打开 · 拖空白框选"
-            : $"{_items.Count} 项 ｜ 单击选中 · 双击打开";
+            ? $"{_items.Count} 项 ｜ 单击选中 · 双击打开 · 可框选"
+            : $"{_items.Count} 项";
         Scroller.ScrollToTop();
 
         if (_items.Count == 0)
@@ -1932,14 +1930,14 @@ public partial class LauncherWindow : Window
             });
             hint.Children.Add(new TextBlock
             {
-                Text = "拖图标进来",
+                Text = "拖图标进框栏",
                 FontSize = 10.5,
                 Foreground = new SolidColorBrush(Color.FromArgb(130, 255, 255, 255)),
                 TextAlignment = TextAlignment.Center,
                 Margin = new Thickness(0, 2, 0, 0)
             });
             grid.Children.Add(hint);
-            ConfigStore.Log($"空文件夹占位：{folder.Name}（{folder.Group}）");
+            ConfigStore.Log($"空框栏占位：{folder.Name}（{folder.Group}）");
         }
 
         for (var i = 0; i < members.Count; i++)
@@ -1966,8 +1964,8 @@ public partial class LauncherWindow : Window
             Cursor = Cursors.Hand,
             Tag = "nodrag",
             ToolTip = members.Count == 0
-                ? "空文件夹 · 把图标拖进来"
-                : $"{members.Count} 个图标 · 拖整块可换位置，拖图标可换顺序或拖出框"
+                ? "空框栏 · 拖图标进来"
+                : $"{members.Count} 个图标"
         };
         MasonryPanel.SetCols(block, cols);
         MasonryPanel.SetSlots(block, rows);
@@ -2462,7 +2460,7 @@ public partial class LauncherWindow : Window
             Padding = new Thickness(6, 8, 6, 6),
             Margin = new Thickness(4),
             Child = stack,
-            ToolTip = $"{folder.Name}（{folder.Members.Count} 个应用）",
+            ToolTip = folder.Name,
             Cursor = Cursors.Hand,
             VerticalAlignment = VerticalAlignment.Top,
             Tag = "nodrag"
@@ -2617,22 +2615,39 @@ public partial class LauncherWindow : Window
     {
         var menu = new ContextMenu();
 
-        var c = Math.Max(1, Math.Min(6, folder.Cols <= 0 ? 3 : folder.Cols));
-        var r = FolderRowsOf(folder);
+        // 框栏（面板上的这个方框）自己的动作：先给"改名字"，再给"新建"，
+        // 这样不用退回空白处也能在这个分组里再开一个空框栏
+        var miRenameFolder = new MenuItem { Header = "重命名" };
+        miRenameFolder.Click += (_, _) => RenameFolder(folder);
+        menu.Items.Add(miRenameFolder);
+
+        var miNew = new MenuItem { Header = "新建" };
+        var miNewEmpty = new MenuItem { Header = "框栏" };
+        miNewEmpty.Click += (_, _) => CreateEmptyFolder(folder.Group);
+        var miNewDir = new MenuItem { Header = "文件夹" };
+        miNewDir.Click += (_, _) => CreateOnDesktop(true);
+        var miNewText = new MenuItem { Header = "文本文档" };
+        miNewText.Click += (_, _) => CreateOnDesktop(false);
+        miNew.Items.Add(miNewEmpty);
+        miNew.Items.Add(miNewDir);
+        miNew.Items.Add(miNewText);
+        menu.Items.Add(miNew);
+
         // 手输大小：不再给一串预设让人挑，直接弹窗填"几×几"
-        var miSize = new MenuItem { Header = $"文件夹大小…（现在是 {c} × {r}）" };
+        var miSize = new MenuItem { Header = "框栏大小" };
         miSize.Click += (_, _) => AskFolderSize(folder);
+        menu.Items.Add(Sep());
         menu.Items.Add(miSize);
 
         if (rightClicked != null)
         {
-            var miOpen = new MenuItem { Header = $"启动「{rightClicked.Name}」" };
+            var miOpen = new MenuItem { Header = "启动" };
             miOpen.Click += (_, _) => { if (Launcher.Launch(rightClicked)) ClosePanel(); };
             menu.Items.Add(miOpen);
         }
         menu.Items.Add(Sep());
 
-        var miDissolve = new MenuItem { Header = $"解散这个文件夹（{folder.Members?.Count ?? 0} 个）" };
+        var miDissolve = new MenuItem { Header = "解散框栏" };
         miDissolve.Click += (_, _) => DissolveFolder(folder);
 
         menu.Items.Add(miDissolve);
@@ -2679,7 +2694,7 @@ public partial class LauncherWindow : Window
     private void RenameFolder(AppFolder folder)
     {
         _dialogOpen = true;
-        var input = TextPrompt.Ask(this, "重命名文件夹", "给这个文件夹起个名字：", folder.Name);
+        var input = TextPrompt.Ask(this, "重命名框栏", "新名字：", folder.Name);
         _dialogOpen = false;
         if (input == null) return;
         var name = input.Trim();
@@ -2695,7 +2710,7 @@ public partial class LauncherWindow : Window
         _dialogOpen = true;
         var answer = GlassDialog.Confirm(this,
             $"解散「{folder.Name}」？",
-            $"里面的 {folder.Members.Count} 个图标会原样留在「{folder.Group}」分组里，只是不再打包成一个方块。",
+            $"图标会留在「{folder.Group}」分组里。",
             "解散", "取消");
         _dialogOpen = false;
         if (!answer) return;
@@ -2707,7 +2722,7 @@ public partial class LauncherWindow : Window
         ApplyFilter();
     }
 
-    /// <summary>选中一批图标后在这个分组下建文件夹（不弹名字，默认「文件夹」）</summary>
+    /// <summary>选中一批图标后在这个分组下建一个框栏（不弹名字，默认「框栏」）</summary>
     private void CreateFolderFromSelection(List<AppEntry> targets, string group)
     {
         if (targets == null || targets.Count < 2) return;
@@ -2732,20 +2747,20 @@ public partial class LauncherWindow : Window
         {
             same.Cols = Math.Max(1, Math.Min(6, cols));
             ConfigStore.Save(_cfg);
-            ConfigStore.Log($"文件夹形状：{same.Name} → {same.Cols} 列（{same.Members.Count} 个）");
+            ConfigStore.Log($"框栏形状：{same.Name} → {same.Cols} 列（{same.Members.Count} 个）");
             _selected.Clear();
             SplitApps();
             ApplyFilter();
             return;
         }
 
-        var folder = PanelFolders.Create(_cfg, targets, group, "文件夹", cols);
+        var folder = PanelFolders.Create(_cfg, targets, group, NextFolderName(group), cols);
 
-        // 兜底：成员不足两个的框不要留在配置里（否则面板上会多出一块空的小方框）
+        // 兜底：成员不足两个的框栏不要留在配置里（否则面板上会多出一块空的小方框）
         if (folder.Members == null || folder.Members.Count < 2)
         {
             _cfg.Folders?.Remove(folder);
-            ConfigStore.Log($"没建文件夹：有效成员只有 {folder.Members?.Count ?? 0} 个（至少要 2 个）");
+            ConfigStore.Log($"没建框栏：有效成员只有 {folder.Members?.Count ?? 0} 个（至少要 2 个）");
             _selected.Clear();
             BuildChips();
             ApplyFilter();
@@ -2753,7 +2768,7 @@ public partial class LauncherWindow : Window
         }
 
         ConfigStore.Save(_cfg);
-        ConfigStore.Log($"新建文件夹：{folder.Name}（{folder.Members.Count} 个，{folder.Cols} 列）→ {folder.Group}");
+        ConfigStore.Log($"新建框栏：{folder.Name}（{folder.Members.Count} 个，{folder.Cols} 列）→ {folder.Group}");
         _selected.Clear();
         SplitApps();
         ApplyFilter();
@@ -2850,7 +2865,10 @@ public partial class LauncherWindow : Window
         e.Handled = true;
 
         // 右键走 Windows 原装菜单（打开方式/发送到/属性/兼容性都在），
-        // 自己的几项由 ShellMenu 插到菜单最上面；失败则退回自绘菜单。
+        // 自己的几项由 ShellMenu 插到菜单末尾；失败则退回自绘菜单。
+        // 右键的这个图标在框选集合里（且不止一个）时，菜单换成"批量"那一套：
+        // 建面板文件夹 / 批量移入分组 / 批量删除，跟自绘的批量菜单内容一致。
+        var multi = _selected.Count > 1 && _selected.Contains(hit);
         if (!string.IsNullOrWhiteSpace(hit.Path) &&
             !string.Equals(hit.Source, "uwp", StringComparison.OrdinalIgnoreCase))
         {
@@ -2858,10 +2876,12 @@ public partial class LauncherWindow : Window
             {
                 var sp = PointToScreen(p);
                 var hwnd = new WindowInteropHelper(this).Handle;
-                if (ShellMenu.ShowForPath(hwnd, hit.Path, (int)sp.X, (int)sp.Y,
-                                          BuildOwnShellItems(hit), out var err))
+                var own = multi ? BuildSelectionShellItems() : BuildOwnShellItems(hit);
+                if (ShellMenu.ShowForPath(hwnd, hit.Path, (int)sp.X, (int)sp.Y, own, out var err))
                 {
-                    ConfigStore.Log($"原生右键：{hit.Name}");
+                    ConfigStore.Log(multi
+                        ? $"原生右键（批量 {_selected.Count} 个）：{hit.Name}"
+                        : $"原生右键：{hit.Name}");
                     return;
                 }
                 ConfigStore.Log("原生右键失败，退回自绘菜单：" + err);
@@ -2872,10 +2892,48 @@ public partial class LauncherWindow : Window
             }
         }
 
-        if (_selected.Count > 1 && _selected.Contains(hit))
+        if (multi)
             ShowMenuAt(p, BuildSelectionMenu());
         else
             ShowMenuAt(p, BuildAppMenu(hit));
+    }
+
+    /// <summary>框选了多个图标时，追加到原生菜单末尾的批量项（建文件夹 / 移入分组 / 删除 / 取消选择）</summary>
+    private List<ShellMenu.OwnItem> BuildSelectionShellItems()
+    {
+        var targets = _selected.ToList();
+        var list = new List<ShellMenu.OwnItem>();
+        if (targets.Count == 0) return list;
+
+        // 框栏是"分组里的一块"：正在某个分组视图里就用它，在「全部」里框选则按第一个选中图标所在分组算
+        var group = TargetGroupForCurrentView()
+                    ?? (_groupOf.TryGetValue(targets[0], out var g) ? g : null);
+
+        list.Add(new ShellMenu.OwnItem
+        {
+            Text = "建立框栏",
+            Click = () => CreateFolderFromSelection(targets, group)
+        });
+
+        list.Add(new ShellMenu.OwnItem
+        {
+            Text = "移入分组",
+            Children = BuildGroupShellItems(targets)
+        });
+
+        list.Add(new ShellMenu.OwnItem
+        {
+            Text = "删除图标",
+            Click = () => DeleteApps(targets)
+        });
+
+        list.Add(new ShellMenu.OwnItem
+        {
+            Text = "取消选择",
+            Click = () => ClearSelection()
+        });
+
+        return list;
     }
 
     /// <summary>追加到原生菜单最下面的那几项（顺序 = 显示顺序，作为一整组）</summary>
@@ -2895,15 +2953,18 @@ public partial class LauncherWindow : Window
             }
         });
 
+        // 「移入分组」直接做成原生菜单里的子菜单：以前是点完再弹一个 WPF 弹出菜单，
+        // 但原生菜单刚关掉时鼠标还处在菜单捕获状态，WPF 的 ContextMenu 一开就被判成"点到外面"而立刻收起，
+        // 表现就是点了没有任何反应。放进同一个原生菜单里就不存在这个时序问题。
         list.Add(new ShellMenu.OwnItem
         {
-            Text = "移入分组…",
-            Click = () => ShowOwnGroupMenu(app)
+            Text = "移入分组",
+            Children = BuildGroupShellItems(new List<AppEntry> { app })
         });
 
         list.Add(new ShellMenu.OwnItem
         {
-            Text = "从面板移除（不删文件）",
+            Text = "从面板移除",
             Click = () => DeleteApps(new List<AppEntry> { app })
         });
 
@@ -2914,7 +2975,7 @@ public partial class LauncherWindow : Window
         {
             list.Add(new ShellMenu.OwnItem
             {
-                Text = "打开文件所在位置",
+                Text = "打开位置",
                 Click = () => Launcher.OpenFileLocation(app)
             });
         }
@@ -2931,16 +2992,33 @@ public partial class LauncherWindow : Window
         return Directory.Exists(p) || File.Exists(p);
     }
 
-    /// <summary>原生菜单里点「移入分组…」：再弹一个只有分组列表的小菜单</summary>
-    private void ShowOwnGroupMenu(AppEntry app)
+    /// <summary>原生菜单里的「移入分组」子菜单：分组名单 + 新建分组 + 恢复自动判定</summary>
+    private List<ShellMenu.OwnItem> BuildGroupShellItems(List<AppEntry> targets)
     {
-        try
+        var list = new List<ShellMenu.OwnItem>();
+        var take = targets ?? new List<AppEntry>();
+
+        foreach (var g in PanelEdit.EditableGroups(_cfg))
         {
-            var m = new ContextMenu { PlacementTarget = this, Placement = PlacementMode.MousePoint };
-            m.Items.Add(BuildGroupSubmenu(new List<AppEntry> { app }));
-            m.IsOpen = true;
+            var name = g;
+            list.Add(new ShellMenu.OwnItem { Text = name, Click = () => AssignGroup(take, name) });
         }
-        catch (Exception ex) { ConfigStore.Log("移入分组菜单失败 " + ex.Message); }
+
+        list.Add(new ShellMenu.OwnItem { Text = "新建分组", Click = () => CreateGroupFor(take) });
+        list.Add(new ShellMenu.OwnItem { Text = "恢复自动判定", Click = () => AssignGroup(take, null) });
+        return list;
+    }
+
+    /// <summary>「移入分组 → 新建分组…」：起个名字，选中的图标一起挪进去</summary>
+    private void CreateGroupFor(List<AppEntry> targets)
+    {
+        var take = targets ?? new List<AppEntry>();
+        _dialogOpen = true;
+        var name = TextPrompt.Ask(this, "新建分组", "名字：");
+        _dialogOpen = false;
+        if (string.IsNullOrWhiteSpace(name)) return;
+        AppGrouper.EnsureGroup(_cfg, name);
+        AssignGroup(take, name.Trim());
     }
 
     /// <summary>单个应用的右键菜单：固定/取消固定、移入分组、打开位置、删除图标</summary>
@@ -2957,10 +3035,10 @@ public partial class LauncherWindow : Window
             Reload();
         };
 
-        var miLoc = new MenuItem { Header = "打开文件所在位置" };
+        var miLoc = new MenuItem { Header = "打开位置" };
         miLoc.Click += (_, _) => Launcher.OpenFileLocation(app);
 
-        var miGroup = new MenuItem { Header = "移入分组…" };
+        var miGroup = new MenuItem { Header = "移入分组" };
         miGroup.Items.Add(BuildGroupSubmenu(new List<AppEntry> { app }));
 
         var miDelete = new MenuItem { Header = "删除图标" };
@@ -2976,7 +3054,7 @@ public partial class LauncherWindow : Window
         var folder = PanelFolders.FolderOf(_cfg, app);
         if (folder != null)
         {
-            var miOut = new MenuItem { Header = $"移出「{folder.Name}」" };
+            var miOut = new MenuItem { Header = "移出框栏" };
             miOut.Click += (_, _) =>
             {
                 folder.Members?.RemoveAll(m => string.Equals(m, app.Identity, StringComparison.OrdinalIgnoreCase));
@@ -3019,7 +3097,7 @@ public partial class LauncherWindow : Window
             var g = viewGroup;
             list.Add(new ShellMenu.OwnItem { Text = "左移一位", Click = () => NudgeGroup(g, -1) });
             list.Add(new ShellMenu.OwnItem { Text = "右移一位", Click = () => NudgeGroup(g, +1) });
-            list.Add(new ShellMenu.OwnItem { Text = "重命名分组…", Click = () => RenameGroup(g) });
+            list.Add(new ShellMenu.OwnItem { Text = "重命名分组", Click = () => RenameGroup(g) });
             list.Add(new ShellMenu.OwnItem { Text = "删除分组", Click = () => DeleteGroup(g) });
         }
 
@@ -3028,9 +3106,9 @@ public partial class LauncherWindow : Window
             Text = "新建",
             Children = new List<ShellMenu.OwnItem>
             {
-                new ShellMenu.OwnItem { Text = "文件夹（建在桌面上）", Click = () => CreateOnDesktop(true) },
-                new ShellMenu.OwnItem { Text = "文本文档（建在桌面上）", Click = () => CreateOnDesktop(false) },
-                new ShellMenu.OwnItem { Text = "面板文件夹（空框）", Click = () => CreateEmptyFolder() }
+                new ShellMenu.OwnItem { Text = "框栏", Click = () => CreateEmptyFolder() },
+                new ShellMenu.OwnItem { Text = "文件夹", Click = () => CreateOnDesktop(true) },
+                new ShellMenu.OwnItem { Text = "文本文档", Click = () => CreateOnDesktop(false) }
             }
         });
 
@@ -3040,19 +3118,19 @@ public partial class LauncherWindow : Window
             var group = custom ? viewGroup : (_groupOf.TryGetValue(take[0], out var gg) ? gg : null);
             list.Add(new ShellMenu.OwnItem
             {
-                Text = $"用框选的 {take.Count} 个图标建文件夹",
+                Text = "建立框栏",
                 Click = () => CreateFolderFromSelection(take, group)
             });
         }
 
         list.Add(new ShellMenu.OwnItem
         {
-            Text = targets.Count > 0 ? $"取消选择（{targets.Count}）" : "取消选择",
+            Text = "取消选择",
             Enabled = targets.Count > 0,
             Click = () => ClearSelection()
         });
-        list.Add(new ShellMenu.OwnItem { Text = "重新识别桌面应用", Click = () => { _onRefresh?.Invoke(); ClosePanel(); } });
-        list.Add(new ShellMenu.OwnItem { Text = "美化设置项", Click = () => _onSettings?.Invoke() });
+        list.Add(new ShellMenu.OwnItem { Text = "重新识别应用", Click = () => { _onRefresh?.Invoke(); ClosePanel(); } });
+        list.Add(new ShellMenu.OwnItem { Text = "设置", Click = () => _onSettings?.Invoke() });
 
         return list;
     }
@@ -3088,16 +3166,20 @@ public partial class LauncherWindow : Window
 
         // 真在桌面上建东西：建完直接落在当前分组，「全部」里自然也能看到，不再弹分组询问
         var miNew = new MenuItem { Header = "新建" };
-        var miNewFolder = new MenuItem { Header = "文件夹（建在桌面上）" };
+        var miNewFolder = new MenuItem { Header = "文件夹" };
         miNewFolder.Click += (_, _) => CreateOnDesktop(true);
-        var miNewText = new MenuItem { Header = "文本文档（建在桌面上）" };
+        var miNewText = new MenuItem { Header = "文本文档" };
         miNewText.Click += (_, _) => CreateOnDesktop(false);
         miNew.Items.Add(miNewFolder);
         miNew.Items.Add(miNewText);
+        miNew.Items.Add(Sep());
+        var miNewBox = new MenuItem { Header = "框栏" };
+        miNewBox.Click += (_, _) => CreateEmptyFolder();
+        miNew.Items.Add(miNewBox);
 
         var miFolder = new MenuItem
         {
-            Header = targets.Count >= 2 ? $"用框选的 {targets.Count} 个图标建文件夹" : "新建文件夹"
+            Header = "建立框栏"
         };
         miFolder.Click += (_, _) =>
         {
@@ -3118,10 +3200,10 @@ public partial class LauncherWindow : Window
         var miClear = new MenuItem { Header = "取消选择", IsEnabled = targets.Count > 0 };
         miClear.Click += (_, _) => ClearSelection();
 
-        var miRefresh = new MenuItem { Header = "重新识别桌面应用" };
+        var miRefresh = new MenuItem { Header = "重新识别应用" };
         miRefresh.Click += (_, _) => { _onRefresh?.Invoke(); ClosePanel(); };
 
-        var miSettings = new MenuItem { Header = "美化设置项" };
+        var miSettings = new MenuItem { Header = "设置" };
         miSettings.Click += (_, _) => { _onSettings?.Invoke(); };
 
         menu.Items.Add(miNew);
@@ -3132,7 +3214,7 @@ public partial class LauncherWindow : Window
         menu.Items.Add(miSettings);
 
         // 留个入口进 Windows 原装的桌面菜单（查看/排序/刷新/新建/显示设置/个性化）
-        var miSys = new MenuItem { Header = "Windows 桌面菜单…" };
+        var miSys = new MenuItem { Header = "系统桌面菜单" };
         miSys.Click += (_, _) => ShowNativeDesktopMenu();
         menu.Items.Add(Sep());
         menu.Items.Add(miSys);
@@ -3153,7 +3235,7 @@ public partial class LauncherWindow : Window
 
             if (defView == IntPtr.Zero)
             {
-                GlassDialog.Info(this, "系统桌面菜单", "没找到系统桌面视图（SHELLDLL_DefView），可能已被其他桌面软件接管。");
+                GlassDialog.Info(this, "系统桌面菜单", "没找到系统桌面视图，可能被其他桌面软件接管。");
                 return;
             }
 
@@ -3218,9 +3300,9 @@ public partial class LauncherWindow : Window
     }
 
     /// <summary>空白处右键「新建文件夹」：建一个 1×1 的空框，等着往里拖图标（不会被"成员不足两个"自动解散）</summary>
-    private void CreateEmptyFolder()
+    private void CreateEmptyFolder(string forcedGroup = null)
     {
-        var group = TargetGroupForCurrentView();
+        var group = string.IsNullOrWhiteSpace(forcedGroup) ? TargetGroupForCurrentView() : forcedGroup.Trim();
         var jumped = false;
         if (string.IsNullOrWhiteSpace(group))
         {
@@ -3233,7 +3315,7 @@ public partial class LauncherWindow : Window
             AppGrouper.EnsureGroup(_cfg, group);
         }
 
-        var folder = PanelFolders.Create(_cfg, new List<AppEntry>(), group, "文件夹", 1, true);
+        var folder = PanelFolders.Create(_cfg, new List<AppEntry>(), group, NextFolderName(group), 1, true);
         ConfigStore.Save(_cfg);
         ConfigStore.Log($"新建空文件夹：{folder.Name}（0 个，1 列）→ {folder.Group}");
 
@@ -3247,13 +3329,30 @@ public partial class LauncherWindow : Window
         ApplyFilter();
     }
 
-    /// <summary>批量操作菜单：建文件夹 / 移入分组 / 删除图标（作用于当前框选集合）</summary>
+    /// <summary>同一个分组里已经有「框栏」时，新的就叫「框栏 2 / 3 …」，别一堆同名框分不清</summary>
+    private string NextFolderName(string group)
+    {
+        var used = (_cfg.Folders ?? new List<AppFolder>())
+            .Where(f => string.Equals(f.Group, group, StringComparison.OrdinalIgnoreCase))
+            .Select(f => f.Name ?? "")
+            .ToList();
+
+        if (!used.Any(n => string.Equals(n, "框栏", StringComparison.Ordinal))) return "框栏";
+        for (var i = 2; i < 999; i++)
+        {
+            var candidate = "框栏 " + i;
+            if (!used.Any(n => string.Equals(n, candidate, StringComparison.Ordinal))) return candidate;
+        }
+        return "框栏";
+    }
+
+    /// <summary>批量操作菜单：建立框栏 / 移入分组 / 删除图标（作用于当前框选集合）</summary>
     private ContextMenu BuildSelectionMenu()
     {
         var targets = _selected.ToList();
         var menu = new ContextMenu();
 
-        // 文件夹是"分组里的一块"，所以先定归属：正在某个分组视图里就用它，
+        // 框栏是"分组里的一块"，所以先定归属：正在某个分组视图里就用它，
         // 在「全部」里框选则按第一个选中图标当前所在的分组算
         var group = TargetGroupForCurrentView()
                     ?? (targets.Count > 0 && _groupOf.TryGetValue(targets[0], out var g) ? g : null);
@@ -3261,17 +3360,15 @@ public partial class LauncherWindow : Window
 
         var miFolder = new MenuItem
         {
-            Header = targets.Count >= 2
-                ? $"在「{group}」下创建文件夹（{targets.Count} 个）"
-                : "创建文件夹（至少选 2 个）",
+            Header = "建立框栏",
             IsEnabled = targets.Count >= 2
         };
         miFolder.Click += (_, _) => CreateFolderFromSelection(targets, hasGroup ? group : null);
 
-        var miGroup = new MenuItem { Header = $"移入分组（{targets.Count} 个）…" };
+        var miGroup = new MenuItem { Header = "移入分组" };
         miGroup.Items.Add(BuildGroupSubmenu(targets));
 
-        var miDelete = new MenuItem { Header = $"删除图标（{targets.Count} 个）" };
+        var miDelete = new MenuItem { Header = "删除图标" };
         miDelete.Click += (_, _) => DeleteApps(targets);
 
         var miClear = new MenuItem { Header = "取消选择" };
@@ -3304,16 +3401,8 @@ public partial class LauncherWindow : Window
 
         if (root.Items.Count > 0) root.Items.Add(Sep());
 
-        var miNew = new MenuItem { Header = "新建分组…" };
-        miNew.Click += (_, _) =>
-        {
-            _dialogOpen = true;
-            var name = TextPrompt.Ask(this, "新建分组", "给分组起个名字，选中的图标会一起移进去");
-            _dialogOpen = false;
-            if (string.IsNullOrWhiteSpace(name)) return;
-            AppGrouper.EnsureGroup(_cfg, name);
-            AssignGroup(targets, name.Trim());
-        };
+        var miNew = new MenuItem { Header = "新建分组" };
+        miNew.Click += (_, _) => CreateGroupFor(targets);
         root.Items.Add(miNew);
 
         var miAuto = new MenuItem { Header = "恢复自动判定" };
@@ -3336,8 +3425,8 @@ public partial class LauncherWindow : Window
         if (targets.Count == 0) return;
         _dialogOpen = true;
         var answer = GlassDialog.Confirm(this,
-            targets.Count == 1 ? "删除这个图标？" : $"删除这 {targets.Count} 个图标？",
-            "只删除面板里的这条记录，不会卸载程序；之后点右上角「⋯」里的「重新识别桌面应用」就能扫回来。",
+            targets.Count == 1 ? "删除这个图标？" : $"删除 {targets.Count} 个图标？",
+            "只删面板记录，不卸载程序。「重新识别应用」可找回。",
             "删除", "取消");
         _dialogOpen = false;
         if (!answer) return;
@@ -3689,13 +3778,13 @@ public partial class LauncherWindow : Window
         var path = app.Path;
         if (string.IsNullOrWhiteSpace(path) || (!File.Exists(path) && !Directory.Exists(path)))
         {
-            ToastNote("这个图标没有对应的文件，改不了名字");
+            ToastNote("没有对应文件，改不了名");
             return;
         }
 
         var isDir = Directory.Exists(path);
         var stem = isDir ? Path.GetFileName(path) : Path.GetFileNameWithoutExtension(path);
-        var input = TextPrompt.Ask(this, "重命名", $"把「{app.Name}」改成：", stem);
+        var input = TextPrompt.Ask(this, "重命名", "新名字：", stem);
         if (input == null) return;
         input = input.Trim();
         if (input.Length == 0) return;
@@ -3765,7 +3854,7 @@ public partial class LauncherWindow : Window
                                .ToList();
         if (targets.Count == 0)
         {
-            if (_selected.Count > 0) ToastNote("这些图标没有对应的文件，删不了");
+            if (_selected.Count > 0) ToastNote("没有对应文件，删不了");
             return;
         }
 
@@ -3804,7 +3893,7 @@ public partial class LauncherWindow : Window
         }
         else if (ok > 0)
         {
-            ToastNote(ok == 1 ? "已移入回收站" : $"已把 {ok} 个项目移入回收站");
+            ToastNote(ok == 1 ? "已移入回收站" : $"已移入回收站 {ok} 个");
         }
     }
 
@@ -3894,6 +3983,34 @@ public partial class LauncherWindow : Window
         catch (Exception ex) { return "自检异常：" + ex.Message; }
     }
 
+    /// <summary>程序化框选前 3 个图标，返回"原生批量菜单"里会出现的项（不动鼠标、不建文件夹）</summary>
+    internal string SelfTestSelectionShellMenu()
+    {
+        try
+        {
+            var order = VisibleOrder();
+            if (order.Count < 3) return "可见图标不足 3 个，无法自检批量菜单";
+
+            _selected.Clear();
+            for (var i = 0; i < 3; i++) _selected.Add(order[i]);
+            ApplySelectionVisuals();
+
+            var items = BuildSelectionShellItems();
+            var sb = new System.Text.StringBuilder();
+            sb.Append($"框选 {_selected.Count} 个 → 原生菜单末尾 {items.Count} 项：");
+            foreach (var it in items)
+            {
+                var kids = it.Children == null ? "" : $"（{it.Children.Count} 项子菜单）";
+                sb.Append($"「{it.Text}」{kids} ");
+            }
+
+            _selected.Clear();
+            ApplySelectionVisuals();
+            return sb.ToString().TrimEnd();
+        }
+        catch (Exception ex) { return "自检异常：" + ex.Message; }
+    }
+
     /// <summary>把窗口自己渲染成 PNG（不需要截屏，也不会动鼠标）</summary>
     internal void SelfTestSnapshot(string path)
     {
@@ -3951,10 +4068,41 @@ public partial class LauncherWindow : Window
         ConfigStore.Save(_cfg);
     }
 
+    /// <summary>顶栏「＋」新建：建立框栏（空框）、桌面文件夹/文本文档、新建分组</summary>
+    private void OnNewClick(object sender, RoutedEventArgs e)
+    {
+        var menu = new ContextMenu();
+
+        var miEmpty = new MenuItem { Header = "框栏" };
+        miEmpty.Click += (_, _) => { menu.IsOpen = false; CreateEmptyFolder(); };
+        var miDir = new MenuItem { Header = "文件夹" };
+        miDir.Click += (_, _) => { menu.IsOpen = false; CreateOnDesktop(true); };
+        var miText = new MenuItem { Header = "文本文档" };
+        miText.Click += (_, _) => { menu.IsOpen = false; CreateOnDesktop(false); };
+        var miGroup = new MenuItem { Header = "新建分组" };
+        miGroup.Click += (_, _) => { menu.IsOpen = false; CreateNewGroup(); };
+
+        menu.Items.Add(miEmpty);
+        menu.Items.Add(Sep());
+        menu.Items.Add(miDir);
+        menu.Items.Add(miText);
+        menu.Items.Add(Sep());
+        menu.Items.Add(miGroup);
+
+        if (sender is FrameworkElement fe)
+        {
+            menu.PlacementTarget = fe;
+            menu.Placement = System.Windows.Controls.Primitives.PlacementMode.Bottom;
+        }
+        GuardMenu(menu);
+        menu.IsOpen = true;
+        ConfigStore.Log($"顶栏新建菜单：{menu.Items.Count} 项");
+    }
+
     private void OnMoreClick(object sender, RoutedEventArgs e)
     {
         var menu = new ContextMenu();
-        var miRefresh = new MenuItem { Header = "重新识别桌面应用" };
+        var miRefresh = new MenuItem { Header = "重新识别应用" };
         miRefresh.Click += (_, _) => { _onRefresh?.Invoke(); ClosePanel(); };
         var miUpdate = new MenuItem { Header = "检查更新" };
         // 检查更新不关主界面：弹窗浮在上面，面板保持原样（用户要看着面板等结果）
@@ -3962,7 +4110,7 @@ public partial class LauncherWindow : Window
         var miSettings = new MenuItem { Header = "设置" };
         // 设置窗独立浮在上面，不关主界面（用户要能同时看着面板调外观）
         miSettings.Click += (_, _) => { _onSettings?.Invoke(); };
-        var miNewGroup = new MenuItem { Header = "新建分组…" };
+        var miNewGroup = new MenuItem { Header = "新建分组" };
         miNewGroup.Click += (_, _) =>
         {
             menu.IsOpen = false;

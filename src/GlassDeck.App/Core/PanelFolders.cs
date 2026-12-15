@@ -53,7 +53,7 @@ public static class PanelFolders
         var folder = new AppFolder
         {
             Id = Guid.NewGuid().ToString("N").Substring(0, 12),
-            Name = string.IsNullOrWhiteSpace(name) ? "文件夹" : name.Trim(),
+            Name = string.IsNullOrWhiteSpace(name) ? "框栏" : name.Trim(),
             Group = string.IsNullOrWhiteSpace(group) ? AppGrouper.Ungrouped : group,
             Members = members,
             Cols = Math.Max(1, Math.Min(6, cols)),
@@ -102,5 +102,28 @@ public static class PanelFolders
             // 手工建的框允许空着（等用户往里拖图标），其余不足两个成员的自动解散
             if (f.Members.Count < 2 && !f.Manual) cfg.Folders.Remove(f);
         }
+    }
+
+    /// <summary>
+    /// 老配置里的默认名「文件夹 / 文件夹 2…」统一改成「框栏 / 框栏 2…」。
+    /// 只改自动生成的那几个名字，用户自己起过名字的框一律不动。
+    /// </summary>
+    public static bool MigrateLegacyNames(Settings cfg)
+    {
+        var changed = false;
+        foreach (var f in cfg.Folders ?? new List<AppFolder>())
+        {
+            var n = f.Name ?? "";
+            if (string.Equals(n, "文件夹", StringComparison.Ordinal)) { f.Name = "框栏"; changed = true; continue; }
+
+            const string prefix = "文件夹 ";
+            if (n.StartsWith(prefix, StringComparison.Ordinal) &&
+                int.TryParse(n.Substring(prefix.Length), out var num) && num >= 2)
+            {
+                f.Name = "框栏 " + num;
+                changed = true;
+            }
+        }
+        return changed;
     }
 }

@@ -541,7 +541,7 @@ public partial class DockWindow : Window
         var menu = new ContextMenu();
         var miOpen = new MenuItem { Header = "打开回收站" };
         miOpen.Click += (_, _) => Launcher.OpenRecycleBin();
-        var miEmpty = new MenuItem { Header = "清空回收站…" };
+        var miEmpty = new MenuItem { Header = "清空回收站" };
         miEmpty.Click += (_, _) => Launcher.EmptyRecycleBin();
         menu.Items.Add(miOpen);
         menu.Items.Add(miEmpty);
@@ -1157,9 +1157,9 @@ public partial class DockWindow : Window
         if (_menuOpen) return;
 
         var menu = new ContextMenu();
-        var miSettings = new MenuItem { Header = "美化设置项" };
+        var miSettings = new MenuItem { Header = "设置" };
         miSettings.Click += (_, _) => SettingsRequested?.Invoke();
-        var miHide = new MenuItem { Header = "隐藏 Dock" };
+        var miHide = new MenuItem { Header = "隐藏底栏" };
         miHide.Click += (_, _) => HideDock();
         var miExit = new MenuItem { Header = "退出 GlassDeck" };
         miExit.Click += (_, _) => Application.Current.Shutdown();
@@ -1240,7 +1240,8 @@ public partial class DockWindow : Window
         var list = new List<ShellMenu.OwnItem>
         {
             new ShellMenu.OwnItem { Text = "从 Dock 移除", Click = () => UnpinApp(app) },
-            new ShellMenu.OwnItem { Text = "移入分组…", Click = () => ShowGroupMenuFor(app) },
+            // 跟主界面一样做成原生子菜单：点完再弹 WPF 菜单会被原生菜单关闭时的鼠标捕获立刻收掉
+            new ShellMenu.OwnItem { Text = "移入分组", Children = BuildGroupShellItems(app) },
             new ShellMenu.OwnItem { Text = "从面板移除（不删文件）", Click = () => RemoveFromPanel(app) }
         };
 
@@ -1265,16 +1266,16 @@ public partial class DockWindow : Window
     {
         var menu = new ContextMenu();
 
-        var miUnpin = new MenuItem { Header = "从 Dock 移除" };
+        var miUnpin = new MenuItem { Header = "从底栏移除" };
         miUnpin.Click += (_, _) => UnpinApp(app);
 
-        var miGroup = new MenuItem { Header = "移入分组…" };
+        var miGroup = new MenuItem { Header = "移入分组" };
         miGroup.Items.Add(BuildGroupSubmenu(app));      // 悬停即展开，跟主界面一样少点一次
 
-        var miRemove = new MenuItem { Header = "从面板移除（不删文件）" };
+        var miRemove = new MenuItem { Header = "从面板移除" };
         miRemove.Click += (_, _) => RemoveFromPanel(app);
 
-        var miLoc = new MenuItem { Header = "打开文件所在位置" };
+        var miLoc = new MenuItem { Header = "打开位置" };
         miLoc.Click += (_, _) => Launcher.OpenFileLocation(app);
         var canLocate = !string.IsNullOrWhiteSpace(app.Path) &&
                         !app.Path.StartsWith("shell:", StringComparison.OrdinalIgnoreCase) &&
@@ -1310,17 +1311,31 @@ public partial class DockWindow : Window
         m.Closed += (_, _) => _menuOpen = false;
     }
 
-    /// <summary>「移入分组…」：跟主界面同一个分组名单（PanelEdit），只是由底栏弹</summary>
-    private void ShowGroupMenuFor(AppEntry app)
+    /// <summary>「移入分组」原生子菜单：分组名单 + 新建分组 + 恢复自动判定</summary>
+    private List<ShellMenu.OwnItem> BuildGroupShellItems(AppEntry app)
     {
-        try
+        var list = new List<ShellMenu.OwnItem>();
+        var targets = new List<AppEntry> { app };
+
+        foreach (var g in PanelEdit.EditableGroups(_cfg))
         {
-            var m = new ContextMenu { PlacementTarget = this, Placement = PlacementMode.MousePoint };
-            m.Items.Add(BuildGroupSubmenu(app));
-            GuardMenu(m);
-            m.IsOpen = true;
+            var name = g;
+            list.Add(new ShellMenu.OwnItem { Text = name, Click = () => AssignGroup(targets, name) });
         }
-        catch (Exception ex) { ConfigStore.Log("底栏移入分组菜单失败 " + ex.Message); }
+
+        list.Add(new ShellMenu.OwnItem
+        {
+            Text = "新建分组…",
+            Click = () =>
+            {
+                var name = TextPrompt.Ask(null, "新建分组", "名字：");
+                if (string.IsNullOrWhiteSpace(name)) return;
+                AppGrouper.EnsureGroup(_cfg, name);
+                AssignGroup(targets, name.Trim());
+            }
+        });
+        list.Add(new ShellMenu.OwnItem { Text = "恢复自动判定", Click = () => AssignGroup(targets, null) });
+        return list;
     }
 
     private MenuItem BuildGroupSubmenu(AppEntry app)
@@ -1336,10 +1351,10 @@ public partial class DockWindow : Window
             root.Items.Add(mi);
         }
 
-        var miNew = new MenuItem { Header = "新建分组…" };
+        var miNew = new MenuItem { Header = "新建分组" };
         miNew.Click += (_, _) =>
         {
-            var name = TextPrompt.Ask(null, "新建分组", "给分组起个名字，这个图标会一起移进去");
+            var name = TextPrompt.Ask(null, "新建分组", "名字：");
             if (string.IsNullOrWhiteSpace(name)) return;
             AppGrouper.EnsureGroup(_cfg, name);
             AssignGroup(targets, name.Trim());
@@ -1377,7 +1392,7 @@ public partial class DockWindow : Window
     {
         // 底栏是 NOACTIVATE 窗口，弹窗不挂 Owner，避免对话框拿不到焦点点不动
         var answer = GlassDialog.Confirm(null, "删除这个图标？",
-            "只删除面板里的这条记录，不会卸载程序；之后点主界面右上角「⋯」里的「重新识别桌面应用」就能扫回来。",
+            "只删面板记录，不卸载程序。「重新识别应用」可找回。",
             "删除", "取消");
         if (!answer) return;
 

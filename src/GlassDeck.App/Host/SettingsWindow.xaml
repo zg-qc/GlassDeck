@@ -104,7 +104,7 @@
                                 IsSnapToTickEnabled="True" Margin="0,2,0,0"/>
 
                         <Grid Margin="0,10,0,0">
-                            <TextBlock Text="位置固定（固定后拖不动窗口）" Style="{StaticResource RowLabel}" FontSize="12.5"/>
+                            <TextBlock Text="位置固定（固定后拖不动）" Style="{StaticResource RowLabel}" FontSize="12.5"/>
                             <Border x:Name="LockPanelBtn" HorizontalAlignment="Right" Tag="nodrag"
                                     Background="#1FFFFFFF" CornerRadius="9" Padding="12,4" Cursor="Hand"
                                     BorderThickness="1" BorderBrush="#2EFFFFFF">
@@ -150,7 +150,7 @@
                                 IsSnapToTickEnabled="True" Margin="0,2,0,0"/>
 
                         <Grid Margin="0,10,0,0">
-                            <TextBlock Text="位置固定（固定后拖不动底栏）" Style="{StaticResource RowLabel}" FontSize="12.5"/>
+                            <TextBlock Text="位置固定（固定后拖不动）" Style="{StaticResource RowLabel}" FontSize="12.5"/>
                             <Border x:Name="LockDockBtn" HorizontalAlignment="Right" Tag="nodrag"
                                     Background="#1FFFFFFF" CornerRadius="9" Padding="12,4" Cursor="Hand"
                                     BorderThickness="1" BorderBrush="#2EFFFFFF">
@@ -180,9 +180,9 @@
                                  Padding="8,0" VerticalContentAlignment="Center"
                                  Foreground="#E6FFFFFF" Background="#14FFFFFF"
                                  BorderBrush="#2EFFFFFF" BorderThickness="1"
-                                 ToolTip="留空或填错都会让“检查更新”失败，失败时会有具体提示"/>
+                                 ToolTip="留空或填错会导致检查更新失败"/>
 
-                        <CheckBox x:Name="AutoCheckBox" Content="启动时自动检查更新（只查一次，不轮询）"
+                        <CheckBox x:Name="AutoCheckBox" Content="启动时检查更新"
                                   FontSize="12" Foreground="#BFFFFFFF" Margin="0,10,0,0" Tag="nodrag"/>
 
                         <Button x:Name="CheckBtn" Content="立即检查更新"
@@ -247,7 +247,7 @@
                                 <Border x:Name="CycleModeShell" Tag="nodrag"
                                         Background="#1FFFFFFF" CornerRadius="8" BorderThickness="1"
                                         BorderBrush="#2EFFFFFF" Padding="12,5" MinWidth="146" Cursor="Hand"
-                                        ToolTip="按当前是全屏还是普通桌面，循环切换对应任务栏模式：常驻 → Win 唤出 → 鼠标靠近">
+                                        ToolTip="循环切换：常驻 → Win 唤出 → 鼠标靠近">
                                     <TextBlock x:Name="CycleModeText" Text="Ctrl+Alt+N" FontSize="12.5"
                                                Foreground="#E6FFFFFF" HorizontalAlignment="Center"/>
                                 </Border>
@@ -258,20 +258,20 @@
                                 BorderThickness="1" BorderBrush="#2EFFFFFF">
                             <StackPanel>
                                 <CheckBox x:Name="AutoDetectCheckBox"
-                                          Content="自动识别全屏（关闭后由快捷键手动控制）"
+                                          Content="自动识别全屏"
                                           FontSize="12.5" Foreground="#BFFFFFFF" Margin="0,0,0,10" Tag="nodrag"/>
                                 <Grid>
                                     <TextBlock Text="全屏应用时任务栏" Style="{StaticResource RowLabel}" FontSize="12.5"/>
                                     <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
                                         <Button x:Name="FsModePinned" Content="常驻" Tag="nodrag"
                                                 Style="{StaticResource FlatButton}" FontSize="11.5" Padding="10,4"
-                                                Margin="0,0,4,0" ToolTip="有全屏应用占用时，系统任务栏仍一直显示"/>
+                                                Margin="0,0,4,0" ToolTip="始终显示"/>
                                         <Button x:Name="FsModeWin" Content="Win唤出" Tag="nodrag"
                                                 Style="{StaticResource FlatButton}" FontSize="11.5" Padding="10,4"
-                                                Margin="0,0,4,0" ToolTip="隐藏任务栏；按 Win 键或下方临时热键才呼出"/>
+                                                Margin="0,0,4,0" ToolTip="隐藏，Win 键呼出"/>
                                         <Button x:Name="FsModeHover" Content="鼠标靠近" Tag="nodrag"
                                                 Style="{StaticResource FlatButton}" FontSize="11.5" Padding="10,4"
-                                                ToolTip="隐藏任务栏；鼠标贴到屏幕原任务栏边缘、Win 键或临时热键可呼出"/>
+                                                ToolTip="隐藏，鼠标靠近或 Win 键呼出"/>
                                     </StackPanel>
                                 </Grid>
 
@@ -280,13 +280,13 @@
                                     <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
                                         <Button x:Name="NsModePinned" Content="常驻" Tag="nodrag"
                                                 Style="{StaticResource FlatButton}" FontSize="11.5" Padding="10,4"
-                                                Margin="0,0,4,0" ToolTip="普通桌面状态下，系统任务栏一直显示"/>
+                                                Margin="0,0,4,0" ToolTip="始终显示"/>
                                         <Button x:Name="NsModeWin" Content="Win唤出" Tag="nodrag"
                                                 Style="{StaticResource FlatButton}" FontSize="11.5" Padding="10,4"
-                                                Margin="0,0,4,0" ToolTip="隐藏任务栏；按 Win 键或下方临时热键才呼出"/>
+                                                Margin="0,0,4,0" ToolTip="隐藏，Win 键呼出"/>
                                         <Button x:Name="NsModeHover" Content="鼠标靠近" Tag="nodrag"
                                                 Style="{StaticResource FlatButton}" FontSize="11.5" Padding="10,4"
-                                                ToolTip="隐藏任务栏；鼠标贴到屏幕原任务栏边缘、Win 键或临时热键可呼出"/>
+                                                ToolTip="隐藏，鼠标靠近或 Win 键呼出"/>
                                     </StackPanel>
                                 </Grid>
                             </StackPanel>
@@ -302,7 +302,7 @@
                                 <Border x:Name="HotkeyRevealShell" Tag="nodrag"
                                         Background="#1FFFFFFF" CornerRadius="8" BorderThickness="1"
                                         BorderBrush="#2EFFFFFF" Padding="12,5" MinWidth="146" Cursor="Hand"
-                                        ToolTip="任务栏被隐藏时，按这个组合键把系统任务栏临时叫起来">
+                                        ToolTip="按下唤出任务栏">
                                     <TextBlock x:Name="HotkeyRevealText" Text="Ctrl+Alt+G" FontSize="12.5"
                                                Foreground="#E6FFFFFF" HorizontalAlignment="Center"/>
                                 </Border>
@@ -320,7 +320,7 @@
 
                 <TextBlock Margin="2,10,0,0" FontSize="12" Foreground="#8AFFFFFF"
                            TextWrapping="Wrap"
-                           Text="用法：点一下右边的框，然后直接按组合键（例如 Ctrl+Alt+D），松开即保存生效。快捷键对整台电脑有效，GlassDeck 不在前台也能用。想换一个就再按一次；点上面的「清除」可以停用。"/>
+                           Text="点右侧框后直接按组合键，松开即保存；全局生效。「清除」停用。"/>
             </StackPanel>
                 </Grid>
             </ScrollViewer>
@@ -328,7 +328,7 @@
             <!-- 说明文字固定在页脚，不跟着滚动，避免被内容区裁掉半行 -->
             <TextBlock x:Name="Hint" Grid.Row="3" Margin="20,8,20,0" FontSize="11.5"
                        Foreground="#8AFFFFFF" TextWrapping="Wrap"
-                       Text="拖动即时生效并自动保存；位置固定后窗口拖不动（随时可在这里解锁）。底栏宽度超出屏幕 90% 时会自动等比缩小图标。"/>
+                       Text="拖动即时保存；固定后拖不动。底栏超出屏幕 90% 时自动缩小图标。"/>
 
             <Grid Grid.Row="4" Margin="20,12,20,18">
                 <Button x:Name="ResetBtn" Content="恢复默认"

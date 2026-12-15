@@ -195,7 +195,7 @@ internal static class NewIconPrompt
 
         stack.Children.Add(new TextBlock
         {
-            Text = "不选就交回自动判定；之后在图标上右键「移入分组…」也能改",
+            Text = "不选则自动判定，之后右键也能改",
             Foreground = new SolidColorBrush(Color.FromArgb(130, 255, 255, 255)),
             FontSize = 11.5,
             Margin = new Thickness(0, 8, 0, 0),

@@ -44,6 +44,16 @@ public partial class App : Application
 
         ConfigStore.EnsureFolders();
         Cfg = ConfigStore.Load();
+        // 框栏改名前建出来的默认名（「文件夹」）统一换成「框栏」，用户自己起过名字的不动
+        try
+        {
+            if (Core.PanelFolders.MigrateLegacyNames(Cfg))
+            {
+                ConfigStore.Save(Cfg);
+                ConfigStore.Log("框栏改名：默认名「文件夹」→「框栏」");
+            }
+        }
+        catch (Exception ex) { ConfigStore.Log("框栏改名迁移失败：" + ex.Message); }
         ConfigStore.Log($"启动 v{Core.UpdateService.CurrentVersion} startup={startupMode}");
         PruneMissingDesktopEntries();
 
@@ -677,8 +687,8 @@ public partial class App : Application
             var size = m.Size > 0 ? $"，约 {UpdateService.Mb(m.Size)}" : "";
             var notes = string.IsNullOrWhiteSpace(m.Notes) ? "" : "\n\n更新内容：\n" + m.Notes.Trim();
             var ask =
-                $"发现新版本 {m.Version}{size}（当前 {check.Current}）。{notes}\n\n" +
-                "更新时 GlassDeck 会短暂退出，更新器替换完文件会自动重新启动；配置、图标缓存和 Dock 布局都不受影响。";
+                $"新版本 {m.Version}{size}（当前 {check.Current}）。{notes}\n\n" +
+                "更新会短暂退出并自动重启，配置和布局不受影响。";
 
             if (!GlassDialog.Confirm(owner, "GlassDeck 更新", ask, "立即更新", "稍后"))
                 return false;
@@ -715,8 +725,8 @@ public partial class App : Application
                 win.Finish();
                 ConfigStore.Log("更新异常：" + ex);
                 GlassDialog.Info(owner, "更新失败",
-                    "更新过程中出现意外错误：\n" + ex.Message +
-                    "\n\n需要你做的：重新打开 GlassDeck 后再点一次“检查更新”；仍然失败就用 Releases 页的安装包覆盖安装，配置不会丢。");
+                    "意外错误：\n" + ex.Message +
+                    "\n\n重开 GlassDeck 再试一次；仍失败就用 Releases 的安装包覆盖安装，配置不丢。");
                 return false;
             }
 
@@ -854,6 +864,8 @@ public partial class App : Application
             else
             {
                 sb.AppendLine(_launcher.SelfTestSelectFirst());
+                await Task.Delay(200);
+                sb.AppendLine(_launcher.SelfTestSelectionShellMenu());
                 await Task.Delay(400);
 
                 var png = Path.Combine(ConfigStore.RootDir, "selftest-select.png");
@@ -961,7 +973,13 @@ public partial class App : Application
                 var probe = ShellMenu.Probe(pick.Path, new List<ShellMenu.OwnItem>
                 {
                     new() { Text = "从 Dock 移除" },
-                    new() { Text = "移入分组…" },
+                    new()
+                    {
+                        Text = "移入分组",
+                        Children = PanelEdit.EditableGroups(Cfg)
+                            .Select(g => new ShellMenu.OwnItem { Text = g })
+                            .ToList()
+                    },
                     new() { Text = "从面板移除（不删文件）" }
                 });
                 sb.AppendLine("底栏原生右键菜单 = " + probe);
@@ -982,11 +1000,10 @@ public partial class App : Application
                     {
                         new() { Text = "文件夹（建在桌面上）" },
                         new() { Text = "文本文档（建在桌面上）" },
-                        new() { Text = "面板文件夹（空框）" }
+                        new() { Text = "建立框栏（空框）" }
                     }
                 },
-                new() { Text = "取消选择" },
-                new() { Text = "重新识别桌面应用" },
+                new() { Text = "取消选择" },                new() { Text = "重新识别桌面应用" },
                 new() { Text = "美化设置项" }
             });
             sb.AppendLine("空白处原生桌面菜单 = " + blank);

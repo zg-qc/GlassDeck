@@ -22,11 +22,11 @@ public class AppEntry
     [JsonIgnore] public string Identity => string.IsNullOrEmpty(Aumid) ? Path : Aumid;
 }
 
-/// <summary>同一分组里的一堆图标：面板上显示成一个"安卓机风格"的文件夹方块，点开才铺开里面的图标</summary>
+/// <summary>同一分组里的一堆图标：面板上显示成一块"安卓机风格"的框栏，点开才铺开里面的图标</summary>
 public class AppFolder
 {
     public string Id { get; set; } = "";
-    public string Name { get; set; } = "文件夹";
+    public string Name { get; set; } = "框栏";
     /// <summary>所在分组（成员必须都在这个组里；换组后会被自动移出）</summary>
     public string Group { get; set; } = "未分组";
     /// <summary>成员 Identity 列表（= Path 或 AUMID）</summary>

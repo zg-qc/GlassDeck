@@ -70,6 +70,7 @@
             <ColumnDefinition Width="Auto"/>
             <ColumnDefinition Width="Auto"/>
             <ColumnDefinition Width="Auto"/>
+            <ColumnDefinition Width="Auto"/>
           </Grid.ColumnDefinitions>
 
           <Border Grid.Column="0" Background="#14FFFFFF" CornerRadius="9" Padding="12,0" Margin="0,0,10,0"
@@ -93,15 +94,22 @@
 
           <!-- 固定主界面：钉住后位置记下来，左键空白处可框选、右键批量操作 -->
           <Button x:Name="PinButton" Grid.Column="1" Style="{StaticResource TopPill}" Click="OnPinClick"
-                  Width="38" Margin="0,0,8,0" ToolTip="固定主界面：固定后位置会被记住，左键在空白处可框选">
+                  Width="38" Margin="0,0,8,0" ToolTip="固定主界面">
             <TextBlock x:Name="PinGlyph" Text="&#xE718;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets"
                        FontSize="12" VerticalAlignment="Center"/>
           </Button>
 
-          <Button Grid.Column="2" Style="{StaticResource TopPill}" Click="OnMoreClick" Margin="0,0,8,0">
+          <!-- 新建：建立框栏（空框）/ 桌面文件夹 / 文本文档 / 新建分组 -->
+          <Button Grid.Column="2" Style="{StaticResource TopPill}" Click="OnNewClick" Width="38" Margin="0,0,8,0"
+                  ToolTip="新建">
+            <TextBlock Text="&#xE710;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets"
+                       FontSize="12" VerticalAlignment="Center"/>
+          </Button>
+
+          <Button Grid.Column="3" Style="{StaticResource TopPill}" Click="OnMoreClick" Margin="0,0,8,0">
             <TextBlock Text="⋯" FontSize="15"/>
           </Button>
-          <Button Grid.Column="3" Style="{StaticResource TopPill}" Click="OnCloseClick" Width="38">
+          <Button Grid.Column="4" Style="{StaticResource TopPill}" Click="OnCloseClick" Width="38">
             <TextBlock Text="&#xE711;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="12"/>
           </Button>
         </Grid>
@@ -189,7 +197,7 @@
     <Grid x:Name="ResizeGrip" Width="26" Height="26" Margin="0,0,2,2"
           HorizontalAlignment="Right" VerticalAlignment="Bottom"
           Background="#01000000" Cursor="SizeNWSE" Tag="nodrag"
-          ToolTip="拖动可改变主界面大小；双击恢复按屏幕自动适配"
+          ToolTip="拖动改大小，双击恢复自动适配"
           MouseLeftButtonDown="OnGripDown" MouseMove="OnGripMove" MouseLeftButtonUp="OnGripUp">
       <Path Stroke="#7FFFFFFF" StrokeThickness="1.1" Stretch="None" IsHitTestVisible="False"
             Data="M 12,22 L 22,12 M 17,22 L 22,17 M 7,22 L 22,7"/>
