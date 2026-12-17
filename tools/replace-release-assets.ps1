@@ -37,8 +37,10 @@ if ("$probe" -notmatch '^[12345]\d\d$') { $ApiArgs = @('--resolve', 'api.github.
 $probe2 = & curl.exe -s -o NUL -w '%{http_code}' --max-time 8 "https://uploads.github.com/"
 if ("$probe2" -notmatch '^[1-5]\d\d$') { $UpArgs = @('--resolve', 'uploads.github.com:443:20.205.243.161') }
 
-$json = & curl.exe -s @ApiArgs @hdr "https://api.github.com/repos/$Repo/releases/tags/$Tag"
-$rel = $json | ConvertFrom-Json
+# 响应落盘后按 UTF-8 读：curl 走管道会被 ps1 按系统代码页解码，中文说明会乱码
+$respPath = Join-Path $env:TEMP ("gd-rel-assets-" + $Version + ".json")
+& curl.exe -s @ApiArgs -o $respPath @hdr "https://api.github.com/repos/$Repo/releases/tags/$Tag"
+$rel = [IO.File]::ReadAllText($respPath, [Text.Encoding]::UTF8) | ConvertFrom-Json
 if (-not $rel.id) { throw "找不到 Release $Tag" }
 $uploadUrl = ($rel.upload_url -replace "\{.*\}", "")
 Write-Host ("Release #" + $rel.id + " " + $rel.html_url)

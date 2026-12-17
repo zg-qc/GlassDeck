@@ -68,14 +68,15 @@ $respPath = Join-Path $env:TEMP ("gd-rel-resp-" + $Version + ".json")
 if ($Existing) {
     $code = & curl.exe -s @ApiArgs -o $respPath -w "%{http_code}" @hdr "https://api.github.com/repos/$Repo/releases/tags/$Tag"
     Write-Host "读取已有 Release：HTTP $code"
-    if ($code -ne "200") { Get-Content $respPath -Raw | Write-Host; throw "找不到 Release $Tag" }
+    if ($code -ne "200") { Write-Host ([IO.File]::ReadAllText($respPath, [Text.Encoding]::UTF8)); throw "找不到 Release $Tag" }
 } else {
     $code = & curl.exe -s @ApiArgs -o $respPath -w "%{http_code}" @hdr -H "Content-Type: application/json; charset=utf-8" --data-binary "@$jsonPath" $url
     Write-Host "创建 Release：HTTP $code"
-    if ($code -ne "201") { Get-Content $respPath -Raw | Write-Host; throw "创建 Release 失败" }
+    if ($code -ne "201") { Write-Host ([IO.File]::ReadAllText($respPath, [Text.Encoding]::UTF8)); throw "创建 Release 失败" }
 }
 
-$rel = Get-Content $respPath -Raw | ConvertFrom-Json
+# ps1 默认按系统代码页读文件，GitHub 返回的是 UTF-8：不显式指定就会把中文说明读成乱码并中断解析
+$rel = [IO.File]::ReadAllText($respPath, [Text.Encoding]::UTF8) | ConvertFrom-Json
 $uploadUrl = ($rel.upload_url -replace "\{.*\}", "")
 Write-Host ("Release: " + $rel.html_url)
 
