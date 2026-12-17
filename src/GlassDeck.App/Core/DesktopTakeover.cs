@@ -65,6 +65,8 @@ public static class DesktopTakeover
         try
         {
             App.Cfg.Desktop.Enabled = false;
+            // 图标已经还给系统了，别再让下次开机按"上次是藏着的"去藏
+            App.Cfg.Desktop.IconsHidden = false;
             ConfigStore.Save(App.Cfg);
         }
         catch { }

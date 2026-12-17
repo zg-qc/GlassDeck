@@ -147,6 +147,15 @@ public static class Hotkeys
         var visible = Native.IsWindowVisible(list);
         Native.ShowWindow(list, visible ? Native.SW_HIDE : Native.SW_SHOW);
         ConfigStore.Log($"快捷键：{(visible ? "隐藏" : "显示")}桌面图标");
+
+        // 记住这次选择：关机前藏着，下次开机就还是藏着的
+        try
+        {
+            App.Cfg.Desktop.IconsHidden = visible;
+            ConfigStore.Save(App.Cfg);
+        }
+        catch (Exception ex) { ConfigStore.Log("桌面图标状态没记住：" + ex.Message); }
+
         return true;
     }
 

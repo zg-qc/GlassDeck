@@ -44,17 +44,25 @@ public static class AutoStart
 }
 
 /// <summary>
-/// 自启延迟门：先等固定秒数，再等系统真的空闲（CPU 忙率连续低于阈值）才创建 Dock。
-/// 目标：开机后的头几十秒完全不参与争抢，用户不会感觉到卡。
+/// 自启延迟门：先等固定秒数，再等系统空闲（CPU 忙率连续低于阈值）才创建 Dock。
+/// maxSeconds &gt; 0 时是硬上限：到点无论系统忙不忙都先起 Dock，
+/// 否则开机忙的时候底栏能被拖到二三十秒后才出现，用户会以为它没起来。
 /// </summary>
 public static class StartupGate
 {
-    public static async Task WaitAsync(StartupSettings cfg, CancellationToken ct)
+    public static async Task WaitAsync(StartupSettings cfg, CancellationToken ct, int maxSeconds = 0)
     {
         try
         {
+            var budget = maxSeconds > 0 ? TimeSpan.FromSeconds(maxSeconds) : TimeSpan.MaxValue;
+            var sw = Stopwatch.StartNew();
+
             if (cfg.DelaySeconds > 0)
-                await Task.Delay(TimeSpan.FromSeconds(Math.Min(cfg.DelaySeconds, 300)), ct);
+            {
+                var delay = TimeSpan.FromSeconds(Math.Min(cfg.DelaySeconds, 300));
+                if (delay > budget) delay = budget;
+                await Task.Delay(delay, ct);
+            }
 
             if (!cfg.WaitForIdle) return;
 
@@ -62,6 +70,11 @@ public static class StartupGate
             for (var i = 0; i < 40; i++)
             {
                 ct.ThrowIfCancellationRequested();
+                if (sw.Elapsed >= budget)
+                {
+                    ConfigStore.Log($"自启：等空闲已到 {maxSeconds} 秒上限，先显示 Dock");
+                    return;
+                }
                 var busy = Native.CpuBusyRatio(out _, out _);
                 calm = busy < 0.45 ? calm + 1 : 0;
                 if (calm >= 2)

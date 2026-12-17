@@ -128,6 +128,8 @@ public class DesktopLayerSettings
 
     /// <summary>上次正常退出时是否处于接管状态：启动时据此自动接管</summary>
     public bool Enabled { get; set; }
+    /// <summary>用户用快捷键藏起系统桌面图标后记住状态：下次开机继续保持隐藏</summary>
+    public bool IconsHidden { get; set; }
     /// <summary>盒子位置：键是分组名；多屏时是 "屏序号#分组名"</summary>
     public Dictionary<string, DesktopBox> Boxes { get; set; } = new();
     /// <summary>盒子内图标的手工顺序：键是分组名，值是 Identity 列表</summary>

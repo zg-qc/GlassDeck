@@ -120,7 +120,8 @@ public partial class App : Application
         {
             try
             {
-                if (startupMode) await StartupGate.WaitAsync(Cfg.Startup, CancellationToken.None);
+                // 自启也要主动亮出底栏：只等很短的上限，不死等系统空闲
+                if (startupMode) await StartupGate.WaitAsync(Cfg.Startup, CancellationToken.None, 4);
                 EnsureApps();
 
                 // 上次更新没走完（更新器半途崩了）→ 先回滚，本进程不再起窗口
@@ -133,6 +134,8 @@ public partial class App : Application
                 ConfigStore.Log("准备显示 Dock");
                 ShowDock();
                 ConfigStore.Log("Dock 已显示：" + (_dock != null));
+                if (startupMode) ReassertDockAfterBoot();
+                ApplySavedDesktopIcons();
                 StartMemoryTrim();
                 StartDesktopWatch();      // 桌面增删：新图标问分组，删掉的同步删面板和底栏
 
@@ -340,6 +343,62 @@ public partial class App : Application
         _dock.Show();
         // 不抢焦点：Dock 是常驻挂件，Activate 会把当前前台窗口的焦点拽走
         _tray?.SetDockVisible(true);
+    }
+
+    /// <summary>
+    /// 开机复查：登录后资源管理器/任务栏还在初始化，工作区会被再改一次，
+    /// 底栏可能压到任务栏底下或落到屏幕外。这里在头十秒复查几遍，藏了就显出来，偏了就贴回锚点。
+    /// </summary>
+    private void ReassertDockAfterBoot()
+    {
+        foreach (var ms in new[] { 1200, 3000, 6000, 10000 })
+        {
+            var t = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(ms) };
+            t.Tick += (_, _) =>
+            {
+                t.Stop();
+                try
+                {
+                    if (_dock == null) return;
+                    if (_dock.Visibility != Visibility.Visible) _dock.ShowDock();
+                    _dock.ReassertPlacement();
+                }
+                catch (Exception ex) { ConfigStore.Log("开机复查底栏失败：" + ex.Message); }
+            };
+            t.Start();
+        }
+        ConfigStore.Log("开机复查：底栏将在 1.2 / 3 / 6 / 10 秒时各贴一次锚点");
+    }
+
+    /// <summary>
+    /// 上次关机时桌面图标是藏着的 → 这次开机继续藏着。
+    /// 登录初期资源管理器可能还没起来，找不到图标列表就每秒重试，最多 10 次。
+    /// </summary>
+    private void ApplySavedDesktopIcons(int tries = 0)
+    {
+        if (!Cfg.Desktop.IconsHidden) return;
+        // 桌面接管自己会藏图标，不用重复处理
+        if (DesktopTakeover.IsActive) return;
+
+        if (Hotkeys.SetDesktopIconsVisible(false))
+        {
+            ConfigStore.Log("桌面图标：沿用上次的隐藏状态");
+            return;
+        }
+
+        if (tries >= 10)
+        {
+            ConfigStore.Log("桌面图标：一直找不到桌面图标列表，本次保持显示");
+            return;
+        }
+
+        var t = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
+        t.Tick += (_, _) =>
+        {
+            t.Stop();
+            ApplySavedDesktopIcons(tries + 1);
+        };
+        t.Start();
     }
 
     /// <summary>把当前 Dock 固定项打一行日志，方便核对"重启后是不是被改了"</summary>
@@ -828,6 +887,9 @@ public partial class App : Application
 
             // 用户本来就把桌面图标藏起来了：自检收尾时还回去，别把人家桌面翻出来
             if (!wasVisible) Hotkeys.SetDesktopIconsVisible(false);
+            // 接管退出时会把"记住的图标状态"清成显示，自检收尾按实际可见性写回，别把用户的选择改掉
+            Cfg.Desktop.IconsHidden = !wasVisible;
+            ConfigStore.Save(Cfg);
 
             sb.AppendLine("退出后 系统图标可见 = " + Hotkeys.DesktopIconsVisible());
             sb.AppendLine("退出后 Enabled = " + Cfg.Desktop.Enabled);

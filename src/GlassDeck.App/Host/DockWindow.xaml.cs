@@ -970,6 +970,21 @@ public partial class DockWindow : Window
     public void HideDock() => Visibility = Visibility.Hidden;
     public void ShowDock() => Visibility = Visibility.Visible;
 
+    /// <summary>
+    /// 开机/显示器就绪后重新贴回锚点：登录过程中工作区尺寸会变一次，
+    /// 不重算的话底栏会压在任务栏底下，看起来就是"开机后底栏没出来"。
+    /// </summary>
+    public void ReassertPlacement()
+    {
+        try
+        {
+            ApplyPlacement();
+            SnapToMonitor();
+            Host.InvalidateVisual();
+        }
+        catch { /* 布局未就绪时下次复查再来 */ }
+    }
+
     private void RecomputeCenters()
     {
         foreach (var slot in _slots)
