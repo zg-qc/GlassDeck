@@ -80,6 +80,8 @@ public partial class LauncherWindow : Window
     private bool _keepOpen;
     /// <summary>构造期间滑块会自己触发 ValueChanged，用这个开关挡住，避免把默认值又写回配置</summary>
     private bool _init = true;
+    /// <summary>是否已经显形。位置、尺寸、DPI 全部落定之后才置 true，避免"先在旧位置闪一下再跳过去"</summary>
+    private bool _revealed;
     /// <summary>上一次生效的 DPI，用来过滤重复的 DpiChanged</summary>
     private DpiScale _lastDpi;
     /// <summary>本屏分辨率对应的 UI 缩放系数（0.8～1.6），面板尺寸与图标像素都按它换算</summary>
@@ -1196,13 +1198,18 @@ public partial class LauncherWindow : Window
 
     private void OnLoaded(object sender, RoutedEventArgs e)
     {
-        // 先让窗口自己"空着"出现（Opacity 还是 0），再按屏幕算出物理位置并把桌面截进来当玻璃底。
+        // 先让窗口"空着"出现（Opacity 还是 0），位置算准了才显形。
         // Dock 有时比面板晚一帧才 Visible，那时算位置会退化成"屏幕居中"，随后再校正就看得见跳一下；
         // 所以这里先等 Dock 最多 ~200ms，位置算好了才真正显形。
         Dispatcher.BeginInvoke(new Action(() =>
         {
             WaitDockThenLayout(0);
         }), System.Windows.Threading.DispatcherPriority.Loaded);
+
+        // 兜底：万一定位链路中途出了岔子，1.2 秒后也必须显形，不能让面板一直隐形
+        var guard = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(1200) };
+        guard.Tick += (_, _) => { guard.Stop(); RevealPanel(); };
+        guard.Start();
     }
 
     private void WaitDockThenLayout(int tries)
@@ -1231,9 +1238,36 @@ public partial class LauncherWindow : Window
         SearchBox.Focus();
 
         // 窗口尺寸这一拍才真正落定：不管固定与否都再摆一次。
-        // 第一次摆位时 DPI 可能还是 125%（按它算出来的尺寸更大、位置更靠上），
-        // 尺寸落定后不重摆就会停在那个偏上的位置——用户看到的"打开后位置异常"
-        Dispatcher.BeginInvoke(new Action(SnapToScreenCenter), System.Windows.Threading.DispatcherPriority.ContextIdle);
+        // 第一次摆位时 DPI 可能还是另一块屏的，尺寸/位置会偏，落定后不重摆就会停在那个位置——
+        // 用户看到的"打开后位置异常"。这里摆完、且 DPI 切换消息也处理完，才让它显形
+        Dispatcher.BeginInvoke(new Action(SettleAndReveal), System.Windows.Threading.DispatcherPriority.ContextIdle);
+    }
+
+    /// <summary>
+    /// 尺寸和 DPI 都落定后再摆一次位置，然后才显形：显形时位置已经是最终位置，
+    /// 不会再出现"先在旧位置出现、再闪到正确位置"的跳变
+    /// </summary>
+    private void SettleAndReveal()
+    {
+        SnapToScreenCenter();
+        // 跨屏时 DPI 切换消息要晚一拍才处理完，等它处理完再定一次位
+        var t = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(90) };
+        t.Tick += (_, _) =>
+        {
+            t.Stop();
+            SnapToScreenCenter();
+            RevealPanel();
+        };
+        t.Start();
+    }
+
+    /// <summary>位置定稿，面板显形</summary>
+    private void RevealPanel()
+    {
+        if (_revealed) return;
+        _revealed = true;
+        if (Opacity < 1) Opacity = 1;
+        ConfigStore.Log("面板显示：位置已定稿");
     }
 
     /// <summary>ScrollViewer 模板里的滚动条吃不到隐式样式，这里显式套上细滚动条样式</summary>
@@ -1263,16 +1297,18 @@ public partial class LauncherWindow : Window
         // 没记住过、或点过「主界面居中」才回到 Dock 上方
         if (_cfg.Panel.Free && _cfg.Panel.X is { } px && _cfg.Panel.Y is { } py)
         {
-            var sz = PanelPixelSize();
+            // 上次可能摆在副屏：按"记下的点落在哪块屏"取工作区和 DPI。
+            // 拿主屏去夹会把副屏上的位置整体推到主屏里，看起来就是"没记住"
+            var target = System.Windows.Forms.Screen.FromPoint(
+                             new System.Drawing.Point(px + 4, py + 4))
+                         ?? PickScreen();
+            if (target == null) { SnapToCenter(); return; }
+
+            var sz = PanelPixelSize(target);
             if (sz.W > 0)
             {
                 var w = sz.W;
                 var h = sz.H;
-                // 上次可能摆在副屏：按"这个点落在哪块屏"取工作区。
-                // 拿主屏去夹会把副屏上的位置整体推到主屏里，看起来就是"没记住"
-                var target = System.Windows.Forms.Screen.FromPoint(
-                                 new System.Drawing.Point(px + w / 2, py + h / 2))
-                             ?? PickScreen();
                 var wa = target.WorkingArea;
                 var x = Math.Clamp(px, wa.X + 8, Math.Max(wa.X + 8, wa.Right - w - 8));
                 var y = Math.Clamp(py, wa.Y + 8, Math.Max(wa.Y + 8, wa.Bottom - h - 8));
@@ -1544,12 +1580,25 @@ public partial class LauncherWindow : Window
         RefreshGlass();
     }
 
-    /// <summary>面板的物理像素尺寸：按 Width/Height + DPI 算，别用 GetWindowRect（布局没跑完时是旧值）</summary>
-    private (int W, int H) PanelPixelSize()
+    /// <summary>
+    /// 面板的物理像素尺寸：按 Width/Height + DPI 算，别用 GetWindowRect（布局没跑完时是旧值）。
+    /// 传了 target 就按那块屏的 DPI 换算 —— 面板刚创建时窗口还在另一块屏上，
+    /// 用窗口自己的 DPI 会把尺寸算大一圈（125% 屏算成 1783 宽），位置跟着偏上。
+    /// </summary>
+    private (int W, int H) PanelPixelSize(System.Windows.Forms.Screen target = null)
     {
         var dpi = VisualTreeHelper.GetDpi(this);
-        var w = double.IsNaN(Width) ? 0 : Width * dpi.DpiScaleX;
-        var h = double.IsNaN(Height) ? 0 : Height * dpi.DpiScaleY;
+        var sx = dpi.DpiScaleX <= 0 ? 1 : dpi.DpiScaleX;
+        var sy = dpi.DpiScaleY <= 0 ? 1 : dpi.DpiScaleY;
+
+        if (target != null)
+        {
+            var (tx, ty) = DpiScaleOf(target);
+            if (tx > 0) { sx = tx; sy = ty; }
+        }
+
+        var w = double.IsNaN(Width) ? 0 : Width * sx;
+        var h = double.IsNaN(Height) ? 0 : Height * sy;
         if (w > 0 && h > 0) return ((int)Math.Round(w), (int)Math.Round(h));
 
         var hwnd = new WindowInteropHelper(this).Handle;
@@ -1559,16 +1608,28 @@ public partial class LauncherWindow : Window
         return (0, 0);
     }
 
+    /// <summary>某块显示器的缩放系数；拿不到就返回 (0,0) 让调用方退回窗口自己的 DPI</summary>
+    private static (double Sx, double Sy) DpiScaleOf(System.Windows.Forms.Screen screen)
+    {
+        try
+        {
+            var b = screen.Bounds;
+            var mon = Native.MonitorFromPoint(
+                new Native.POINT { X = b.Left + b.Width / 2, Y = b.Top + b.Height / 2 },
+                Native.MONITOR_DEFAULTTONEAREST);
+            if (mon != IntPtr.Zero &&
+                Native.GetDpiForMonitor(mon, Native.MDT_EFFECTIVE_DPI, out var dx, out var dy) == 0 && dx > 0)
+                return (dx / 96.0, (dy > 0 ? dy : dx) / 96.0);
+        }
+        catch { }
+        return (0, 0);
+    }
+
     private void SnapToCenter()
     {
         var hwnd = new WindowInteropHelper(this).Handle;
         var screen = PickScreen();
         if (hwnd == IntPtr.Zero || screen == null) return;
-
-        var sz = PanelPixelSize();
-        if (sz.W <= 0) return;
-        var w = sz.W;
-        var h = sz.H;
 
         // 默认贴着 Dock 出现：水平对齐 Dock 中心、底边落在 Dock 上方一点点
         var dock = Native.FindWindow(null, "GlassDeck Dock");
@@ -1582,22 +1643,33 @@ public partial class LauncherWindow : Window
                 var dockScreen = System.Windows.Forms.Screen.FromRectangle(
                     new System.Drawing.Rectangle(dr.Left, dr.Top, Math.Max(1, dr.Right - dr.Left),
                                                  Math.Max(1, dr.Bottom - dr.Top)));
-                var wa0 = (dockScreen ?? screen).WorkingArea;
+                var targetScreen = dockScreen ?? screen;
+                var wa0 = targetScreen.WorkingArea;
+                // 尺寸按目标屏的 DPI 算：窗口此刻可能还在另一块 DPI 不同的屏上
+                var szd = PanelPixelSize(targetScreen);
+                if (szd.W <= 0) return;
+                var wd = szd.W;
+                var hd = szd.H;
 
-                var dx = dr.Left + (dr.Right - dr.Left - w) / 2;
-                var dy = dr.Top - h - 12;
-                dx = Math.Clamp(dx, wa0.X + 8, Math.Max(wa0.X + 8, wa0.Right - w - 8));
-                dy = Math.Clamp(dy, wa0.Y + 8, Math.Max(wa0.Y + 8, wa0.Bottom - h - 8));
+                var dx = dr.Left + (dr.Right - dr.Left - wd) / 2;
+                var dy = dr.Top - hd - 12;
+                dx = Math.Clamp(dx, wa0.X + 8, Math.Max(wa0.X + 8, wa0.Right - wd - 8));
+                dy = Math.Clamp(dy, wa0.Y + 8, Math.Max(wa0.Y + 8, wa0.Bottom - hd - 8));
                 Native.SetWindowPos(hwnd, Native.HWND_NOTOPMOST, dx, dy, 0, 0, Native.SWP_NOSIZE | Native.SWP_NOACTIVATE);
-                ConfigStore.Log($"面板定位：贴 Dock 上方 屏{dockScreen?.DeviceName.Trim()} {dx},{dy} {w}x{h} dock={dr.Left},{dr.Top}");
+                ConfigStore.Log($"面板定位：贴 Dock 上方 屏{targetScreen.DeviceName.Trim()} {dx},{dy} {wd}x{hd} dock={dr.Left},{dr.Top}");
                 return;
             }
         }
 
+        var sz = PanelPixelSize(screen);
+        if (sz.W <= 0) return;
+        var w = sz.W;
+        var h = sz.H;
         var wa = screen.WorkingArea;
         var x = wa.X + (wa.Width - w) / 2;
         var y = wa.Y + Math.Max(0, (wa.Height - h) / 2 - 20);
         Native.SetWindowPos(hwnd, Native.HWND_NOTOPMOST, x, y, 0, 0, Native.SWP_NOSIZE | Native.SWP_NOACTIVATE);
+        ConfigStore.Log($"面板定位：屏幕居中 屏{screen.DeviceName.Trim()} {x},{y} {w}x{h}");
     }
 
     private void ComputePageSize()
@@ -3485,8 +3557,8 @@ public partial class LauncherWindow : Window
         // 面板后面还留着那张旧图，就是"残留的背景"。现在只保留一层随透明度滑杆变化的实时遮罩。
         GlassImage.Background = null;
         ApplyTint();
-        // 旧版靠截屏结束后的 finally 把窗口 Opacity 从 0 恢复到 1；实时透明不再截屏，这里直接显形
-        if (Opacity < 1) Opacity = 1;
+        // 显形交给 RevealPanel：这里只保证"显形之后"透明度不会又被打回 0
+        if (_revealed && Opacity < 1) Opacity = 1;
     }
 
     /// <summary>设置窗拖动透明度滑杆时即时换遮罩（不重截背景，避免每拖一格都截屏）</summary>
