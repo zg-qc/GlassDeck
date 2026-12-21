@@ -84,6 +84,8 @@ public partial class LauncherWindow : Window
     private DpiScale _lastDpi;
     /// <summary>本屏分辨率对应的 UI 缩放系数（0.8～1.6），面板尺寸与图标像素都按它换算</summary>
     private double _uiScale = 1.0;
+    /// <summary>用户亲手拖过面板：关窗时才把位置写回配置，没拖过就继续跟着 Dock 走</summary>
+    private bool _movedByUser;
 
     // ---------------- 分辨率自适应 ----------------
 
@@ -240,6 +242,8 @@ public partial class LauncherWindow : Window
                 Dispatcher.BeginInvoke(new Action(SnapToCenter), DispatcherPriority.Background);
         };
         SizeChanged += (_, _) => { if (_ready) { ComputePageSize(); RenderPage(); } };
+        // 关窗前把拖出来的位置落盘（Closing 时窗口句柄还在，GetWindowRect 才拿得到真实位置）
+        Closing += (_, _) => { if (_movedByUser) SavePanelPosition(); };
         PreviewMouseLeftButtonDown += OnWindowMouseDown;
         PreviewMouseRightButtonDown += OnWindowRightDown;
         MouseMove += OnWindowMouseMove;
@@ -1226,11 +1230,10 @@ public partial class LauncherWindow : Window
         _ready = true;
         SearchBox.Focus();
 
-        // 窗口尺寸这一拍才真正落定，再校一次位置（默认要严格贴在 Dock 上方）
-        Dispatcher.BeginInvoke(new Action(() =>
-        {
-            if (!_cfg.Panel.Locked) SnapToCenter();
-        }), System.Windows.Threading.DispatcherPriority.ContextIdle);
+        // 窗口尺寸这一拍才真正落定：不管固定与否都再摆一次。
+        // 第一次摆位时 DPI 可能还是 125%（按它算出来的尺寸更大、位置更靠上），
+        // 尺寸落定后不重摆就会停在那个偏上的位置——用户看到的"打开后位置异常"
+        Dispatcher.BeginInvoke(new Action(SnapToScreenCenter), System.Windows.Threading.DispatcherPriority.ContextIdle);
     }
 
     /// <summary>ScrollViewer 模板里的滚动条吃不到隐式样式，这里显式套上细滚动条样式</summary>
@@ -1256,20 +1259,25 @@ public partial class LauncherWindow : Window
         var hwnd = new WindowInteropHelper(this).Handle;
         if (hwnd == IntPtr.Zero) return;
 
-        // 位置固定（Panel.Locked）时按记住的位置摆（并夹住别让它跑到屏幕外）；
-        // 没固定就每次都回到 Dock 正上方，别因为上次拖过就飘到别处
-        if (_cfg.Panel.Locked && _cfg.Panel.Free && _cfg.Panel.X is { } px && _cfg.Panel.Y is { } py)
+        // 记住上次摆的位置就回到那里（不再要求"固定"：拖到哪就记住哪）；
+        // 没记住过、或点过「主界面居中」才回到 Dock 上方
+        if (_cfg.Panel.Free && _cfg.Panel.X is { } px && _cfg.Panel.Y is { } py)
         {
-            var screen = PickScreen();
             var sz = PanelPixelSize();
-            if (screen != null && sz.W > 0)
+            if (sz.W > 0)
             {
                 var w = sz.W;
                 var h = sz.H;
-                var wa = screen.WorkingArea;
+                // 上次可能摆在副屏：按"这个点落在哪块屏"取工作区。
+                // 拿主屏去夹会把副屏上的位置整体推到主屏里，看起来就是"没记住"
+                var target = System.Windows.Forms.Screen.FromPoint(
+                                 new System.Drawing.Point(px + w / 2, py + h / 2))
+                             ?? PickScreen();
+                var wa = target.WorkingArea;
                 var x = Math.Clamp(px, wa.X + 8, Math.Max(wa.X + 8, wa.Right - w - 8));
                 var y = Math.Clamp(py, wa.Y + 8, Math.Max(wa.Y + 8, wa.Bottom - h - 8));
                 Native.SetWindowPos(hwnd, Native.HWND_NOTOPMOST, x, y, 0, 0, Native.SWP_NOSIZE | Native.SWP_NOACTIVATE);
+                ConfigStore.Log($"面板定位：按上次位置 {x},{y} {w}x{h} 屏{target.DeviceName.Trim()}");
                 return;
             }
         }
@@ -1370,7 +1378,11 @@ public partial class LauncherWindow : Window
         if (!_dragging) return;
         _dragging = false;
         ReleaseMouseCapture();
-        if (_dragMoved) SavePanelPosition();
+        if (_dragMoved)
+        {
+            _movedByUser = true;
+            SavePanelPosition();
+        }
     }
 
     /// <summary>开始拖动：实时透明模式下没有快照底图需要暂停或换纯色，留空保持调用链兼容</summary>
