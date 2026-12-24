@@ -160,6 +160,10 @@ public partial class App : Application
                 if (e.Args.Any(a => string.Equals(a, "--selftest-select", StringComparison.OrdinalIgnoreCase)))
                     _ = RunSelectSelfTestAsync();
 
+                // 诊断用自检：连续改图标大小，量每次重排耗时（不动鼠标，验证"改大小卡顿"）
+                if (e.Args.Any(a => string.Equals(a, "--selftest-size", StringComparison.OrdinalIgnoreCase)))
+                    _ = RunSizeSelfTestAsync();
+
                 // 诊断用自检：直接用更新检查的网络栈去访问 GitHub（验证 hosts 被改坏时能否兜底）
                 if (e.Args.Any(a => string.Equals(a, "--selftest-net", StringComparison.OrdinalIgnoreCase)))
                     _ = RunNetSelfTestAsync();
@@ -904,6 +908,29 @@ public partial class App : Application
         {
             File.WriteAllText(Path.Combine(ConfigStore.RootDir, "selftest-desktop.log"), sb.ToString());
         }
+        catch { }
+
+        Shutdown();
+    }
+
+    /// <summary>
+    /// 尺寸自检：连着改几档图标大小，量每次重排耗时，写 selftest-size.log。
+    /// 只走程序自己的接口，不动鼠标、不启动应用。
+    /// </summary>
+    private async Task RunSizeSelfTestAsync()
+    {
+        var sb = new System.Text.StringBuilder();
+        try
+        {
+            sb.AppendLine("尺寸自检 " + DateTime.Now.ToString("s"));
+            ShowLauncher();
+            await Task.Delay(1800);
+            if (_launcher == null) sb.AppendLine("面板没起来");
+            else sb.AppendLine(_launcher.SelfTestIconSizing());
+        }
+        catch (Exception ex) { sb.AppendLine("自检异常：" + ex); }
+
+        try { File.WriteAllText(Path.Combine(ConfigStore.RootDir, "selftest-size.log"), sb.ToString()); }
         catch { }
 
         Shutdown();

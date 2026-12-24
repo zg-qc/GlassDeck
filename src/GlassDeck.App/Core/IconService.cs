@@ -27,6 +27,11 @@ public static class IconService
     public static BitmapSource Get(string identity, int displayPx)
     {
         if (string.IsNullOrWhiteSpace(identity)) return null;
+
+        // 尺寸按档取：拖图标大小滑块时每移动一格都是新尺寸，若按精确像素做键，
+        // 每个刻度都要重新走一遍 Shell 抽图 + 逐像素归一化（98 个应用 = 一次几秒），
+        // 这就是"改图标大小卡死"的根因。档位量化后相邻刻度直接命中内存/磁盘缓存。
+        displayPx = Bucket(displayPx);
         var key = displayPx + "|" + identity;
         if (MemCache.TryGetValue(key, out var cached)) return cached;
 
@@ -43,6 +48,18 @@ public static class IconService
             ConfigStore.Log($"图标失败 [{identity}] {ex.Message}");
             return null;
         }
+    }
+
+    /// <summary>请求尺寸 → 档位（向上取整到常用档）。档位够用就行：显示时 WPF 还会按 DIP 缩一次</summary>
+    private static int Bucket(int px)
+    {
+        if (px <= 64) return 64;
+        if (px <= 96) return 96;
+        if (px <= 128) return 128;
+        if (px <= 160) return 160;
+        if (px <= 192) return 192;
+        if (px <= 256) return 256;
+        return (int)(Math.Ceiling(px / 64.0) * 64);
     }
 
     private static void Remember(string key, BitmapSource bmp)

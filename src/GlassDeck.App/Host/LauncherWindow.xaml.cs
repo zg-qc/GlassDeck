@@ -53,6 +53,18 @@ public partial class LauncherWindow : Window
     {
         Interval = TimeSpan.FromSeconds(2.2)
     };
+    /// <summary>图标大小滑块：拖动时把连续刻度合并成一次重排（最多约 7 次/秒），
+    /// 不然每动一格都全表重建 + 每个刻度写一次 layout.json，卡成幻灯片。</summary>
+    private readonly DispatcherTimer _iconSizeTimer = new(DispatcherPriority.Background)
+    {
+        Interval = TimeSpan.FromMilliseconds(260)
+    };
+    /// <summary>拖滑块时的临时预览：整块缩放，松手才按真实尺寸重排（纯 GPU 变换，不重建控件）</summary>
+    private readonly ScaleTransform _sizePreview = new(1, 1);
+    /// <summary>当前这套磁贴是按多少像素画出来的，预览缩放要拿它当基准</summary>
+    private int _iconBasePx = 48;
+    /// <summary>磁贴图标统一按这个像素解码：尺寸滑块变化时不再重复抽图，只是缩小显示</summary>
+    private const int TileIconPx = 192;
 
     /// <summary>本屏画出来的文件夹框：右键要区分"点在框上"（弹框菜单）和"点在空白"（弹面板菜单）</summary>
     private readonly HashSet<FrameworkElement> _folderBlocks = new();
@@ -239,6 +251,9 @@ public partial class LauncherWindow : Window
         // 按屏幕分辨率自适应：4K 屏放大、1366 屏收小；用户拖过右下角后以保存的尺寸为准
         _uiScale = UiMetrics.ScaleFor(PickScreen(), UiMetrics.DpiScaleOf(PickScreen()));
         ApplyAdaptiveSize();
+        _iconBasePx = UiIconPx;
+        ItemsHost.RenderTransform = _sizePreview;
+        ItemsHost.RenderTransformOrigin = new Point(0, 0);
 
         IconSlider.Value = cfg.Panel.IconPx;
         OpacitySlider.Value = cfg.Panel.OpacityPercent;
@@ -286,6 +301,7 @@ public partial class LauncherWindow : Window
         // 从桌面/资源管理器拖文件进来 = 直接加进面板，落在当前分组下
         AllowDrop = true;
         _dropHintTimer.Tick += (_, _) => { _dropHintTimer.Stop(); HideDropHint(); };
+        _iconSizeTimer.Tick += (_, _) => { _iconSizeTimer.Stop(); ApplyIconSize(); };
         _toastTimer.Tick += (_, _) => { _toastTimer.Stop(); if (Toast != null) Toast.Visibility = Visibility.Collapsed; };
         DragEnter += (_, e) =>
         {
@@ -1687,6 +1703,7 @@ public partial class LauncherWindow : Window
         var px = UiIconPx;
         _tileW = Math.Max(76, (int)Math.Round(px * 1.85)) + 8;
         _tileH = px + 46;
+        _iconBasePx = px;
         ConfigStore.Log($"面板尺寸：图标 {px} · 格子 {_tileW}x{_tileH} · 系数 {_uiScale:0.##} · 缩放 {UiMetrics.DpiScaleOf(PickScreen()):0.##}");
 
         ItemsHost.CellWidth = _tileW;      // 图标区按网格列堆叠，框占 3 列、N 行
@@ -1764,7 +1781,8 @@ public partial class LauncherWindow : Window
         };
         RenderOptions.SetBitmapScalingMode(image, BitmapScalingMode.HighQuality);
 
-        var bmp = IconService.Get(IconKey(app), Math.Max(64, px * 2));
+        // 固定按 192 解码：改图标大小时只换显示尺寸，不再重新抽图（原来按显示尺寸取，滑块一动就是 98 次抽图）
+        var bmp = IconService.Get(IconKey(app), TileIconPx);
         FrameworkElement visual;
         if (bmp != null)
         {
@@ -2671,7 +2689,7 @@ public partial class LauncherWindow : Window
     /// <summary>图标本体：取不到图片时退回"首字色块"</summary>
     private FrameworkElement BuildIconVisual(AppEntry app, double px)
     {
-        var bmp = IconService.Get(IconKey(app), Math.Max(64, (int)(px * 2)));
+        var bmp = IconService.Get(IconKey(app), TileIconPx);
         if (bmp != null)
         {
             var image = new Image
@@ -4057,6 +4075,39 @@ public partial class LauncherWindow : Window
     /// <summary>自检用：主界面当前选中的数量（含文件夹方块）</summary>
     internal int SelfTestSelectedCount => _selected.Count + (_selBlock != null ? 1 : 0);
 
+    /// <summary>
+    /// 连续改几档图标大小，量每档重排到底要多久（把分块补渲染也一起等完）。
+    /// 用来复现/验证"拖图标大小卡顿"：改之前每档都要重新抓 98 个图标，单档几百毫秒到数秒。
+    /// </summary>
+    internal string SelfTestIconSizing()
+    {
+        var sb = new System.Text.StringBuilder();
+        var sw = new System.Diagnostics.Stopwatch();
+        var orig = _cfg.Panel.IconPx;
+        try
+        {
+            foreach (var px in new[] { 32, 48, 64, 80, 96, 48 })
+            {
+                _cfg.Panel.IconPx = px;
+                sw.Restart();
+                ComputePageSize();
+                RenderPage();
+                var guard = 0;
+                while (ItemsHost.Children.Count < _items.Count && guard++ < 400)
+                    Dispatcher.Invoke(new Action(() => { }), DispatcherPriority.Background);
+                sw.Stop();
+                sb.AppendLine($"图标 {px}px → 画出 {ItemsHost.Children.Count}/{_items.Count} 块 · {sw.ElapsedMilliseconds} ms");
+            }
+        }
+        catch (Exception ex) { sb.AppendLine("自检异常：" + ex.Message); }
+
+        _cfg.Panel.IconPx = orig;
+        ConfigStore.Save(_cfg);
+        ComputePageSize();
+        RenderPage();
+        return sb.ToString().TrimEnd();
+    }
+
     /// <summary>程序化选中第一个可见图标，返回一行可读的状态</summary>
     internal string SelfTestSelectFirst()
     {
@@ -4145,9 +4196,29 @@ public partial class LauncherWindow : Window
         if (!_init) _cfg.Panel.IconPx = (int)e.NewValue;
         IconSizeText.Text = $"{_cfg.Panel.IconPx} px";
         if (!_ready || _init) return;
+
+        // 不在这里直接重排：滑块每动一格都会进来一次，先只做整块缩放预览（不碰布局），
+        // 停下来 260ms 后再按真实尺寸重排一次
+        var basePx = Math.Max(1, _iconBasePx);
+        var ratio = Math.Clamp((double)UiIconPx / basePx, 0.3, 3.0);
+        _sizePreview.ScaleX = ratio;
+        _sizePreview.ScaleY = ratio;
+
+        _iconSizeTimer.Stop();
+        _iconSizeTimer.Start();
+    }
+
+    /// <summary>节流后真正生效：存一次配置 → 重算格子 → 重铺图标</summary>
+    private void ApplyIconSize()
+    {
+        if (!_ready) return;
+        _sizePreview.ScaleX = 1;
+        _sizePreview.ScaleY = 1;
+        var sw = System.Diagnostics.Stopwatch.StartNew();
         ConfigStore.Save(_cfg);
         ComputePageSize();
         RenderPage();
+        ConfigStore.Log($"图标大小生效：{_cfg.Panel.IconPx}px · 重排 {_items.Count} 项 · 派发 {sw.ElapsedMilliseconds}ms");
     }
 
     private void OnOpacityChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
