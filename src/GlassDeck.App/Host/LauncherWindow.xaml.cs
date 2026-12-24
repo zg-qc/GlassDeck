@@ -1,4 +1,4 @@
-﻿using System.IO;
+using System.IO;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
@@ -108,6 +108,25 @@ public partial class LauncherWindow : Window
 
     private static double Clamp(double v, double min, double max) => Math.Min(Math.Max(v, min), max);
 
+    /// <summary>面板实际落在（或将要落在）的那块屏：尺寸系数按它算</summary>
+    private System.Windows.Forms.Screen ScreenOfPanel()
+    {
+        var hwnd = new WindowInteropHelper(this).Handle;
+        var r = default(Native.RECT);
+        if (hwnd != IntPtr.Zero && Native.GetWindowRect(hwnd, out r) && r.Right > r.Left && r.Bottom > r.Top)
+            return System.Windows.Forms.Screen.FromRectangle(
+                       new System.Drawing.Rectangle(r.Left, r.Top, r.Right - r.Left, r.Bottom - r.Top))
+                   ?? PickScreen();
+        return PickScreen();
+    }
+
+    /// <summary>按面板所在屏重算分辨率系数（系数本身要按 DIP 算，见 UiMetrics.ScaleFor）</summary>
+    private void RefreshUiScale()
+    {
+        var s = ScreenOfPanel();
+        _uiScale = UiMetrics.ScaleFor(s, UiMetrics.DpiScaleOf(s));
+    }
+
     /// <summary>自动尺寸：默认 1240×700 按分辨率系数放大/缩小，再夹到当前工作区的 92% / 88%</summary>
     private void ApplyAdaptiveSize()
     {
@@ -125,7 +144,7 @@ public partial class LauncherWindow : Window
     /// <summary>恢复"跟随屏幕"的窗口尺寸（缩放手柄双击、或换屏后调用）</summary>
     public void ResetPanelSizeAdaptive()
     {
-        _uiScale = UiMetrics.ScaleFor(PickScreen());
+        _uiScale = UiMetrics.ScaleFor(PickScreen(), UiMetrics.DpiScaleOf(PickScreen()));
         _cfg.Panel.AutoSize = true;
         ApplyAdaptiveSize();
         ConfigStore.Save(_cfg);
@@ -212,11 +231,13 @@ public partial class LauncherWindow : Window
         _keepOpen = keepOpen;
 
         InitializeComponent();
+        // 压在最底层：自己在前台时正常显示，别的程序切到前台就立刻沉底，不再盖住别人
+        BottomLayer.KeepWhenInactive(this);
         // 面板不置顶：点别的程序时它就该被盖住（以前一直 Topmost，挡住别人窗口）
         Topmost = false;
 
         // 按屏幕分辨率自适应：4K 屏放大、1366 屏收小；用户拖过右下角后以保存的尺寸为准
-        _uiScale = UiMetrics.ScaleFor(PickScreen());
+        _uiScale = UiMetrics.ScaleFor(PickScreen(), UiMetrics.DpiScaleOf(PickScreen()));
         ApplyAdaptiveSize();
 
         IconSlider.Value = cfg.Panel.IconPx;
@@ -1230,6 +1251,9 @@ public partial class LauncherWindow : Window
         }
 
         SnapToScreenCenter();
+        // 位置落定后才知道面板最终在哪块屏：按那块屏重算尺寸系数，
+        // 否则主屏算出来的图标尺寸套到副屏上，图标和高亮就会一大一小
+        RefreshUiScale();
         ComputePageSize();
         ApplyFilter();
         SkinScrollBars(Scroller);
@@ -1593,8 +1617,8 @@ public partial class LauncherWindow : Window
 
         if (target != null)
         {
-            var (tx, ty) = DpiScaleOf(target);
-            if (tx > 0) { sx = tx; sy = ty; }
+            var ts = UiMetrics.DpiScaleOf(target);
+            if (ts > 0) { sx = ts; sy = ts; }
         }
 
         var w = double.IsNaN(Width) ? 0 : Width * sx;
@@ -1605,23 +1629,6 @@ public partial class LauncherWindow : Window
         var r = default(Native.RECT);
         if (hwnd != IntPtr.Zero && Native.GetWindowRect(hwnd, out r))
             return (r.Right - r.Left, r.Bottom - r.Top);
-        return (0, 0);
-    }
-
-    /// <summary>某块显示器的缩放系数；拿不到就返回 (0,0) 让调用方退回窗口自己的 DPI</summary>
-    private static (double Sx, double Sy) DpiScaleOf(System.Windows.Forms.Screen screen)
-    {
-        try
-        {
-            var b = screen.Bounds;
-            var mon = Native.MonitorFromPoint(
-                new Native.POINT { X = b.Left + b.Width / 2, Y = b.Top + b.Height / 2 },
-                Native.MONITOR_DEFAULTTONEAREST);
-            if (mon != IntPtr.Zero &&
-                Native.GetDpiForMonitor(mon, Native.MDT_EFFECTIVE_DPI, out var dx, out var dy) == 0 && dx > 0)
-                return (dx / 96.0, (dy > 0 ? dy : dx) / 96.0);
-        }
-        catch { }
         return (0, 0);
     }
 
@@ -1680,6 +1687,7 @@ public partial class LauncherWindow : Window
         var px = UiIconPx;
         _tileW = Math.Max(76, (int)Math.Round(px * 1.85)) + 8;
         _tileH = px + 46;
+        ConfigStore.Log($"面板尺寸：图标 {px} · 格子 {_tileW}x{_tileH} · 系数 {_uiScale:0.##} · 缩放 {UiMetrics.DpiScaleOf(PickScreen()):0.##}");
 
         ItemsHost.CellWidth = _tileW;      // 图标区按网格列堆叠，框占 3 列、N 行
         ItemsHost.CellHeight = _tileH;

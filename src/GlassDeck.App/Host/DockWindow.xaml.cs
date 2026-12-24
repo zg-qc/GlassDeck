@@ -55,6 +55,9 @@ public partial class DockWindow : Window
         _cfg = cfg;
         InitializeComponent();
 
+        // 钉在最底层：底栏从不激活，任何一次定位/点选都不许把它顶到别的程序前面
+        BottomLayer.KeepAlways(this);
+
         var d = cfg.Dock;
         Topmost = false;      // 底栏也取消置顶：点别的程序时它一样被盖住
         ItemHost.Margin = new Thickness(d.Padding);
@@ -280,11 +283,14 @@ public partial class DockWindow : Window
     {
         var screen = PickScreen();
         // 分辨率自适应：34 是 1080p 的基准，4K 屏按系数放大、1366 屏收小；再夹到 26～160
-        var scale = UiMetrics.ScaleFor(screen);
+        // 系数按 DIP 尺寸算（物理工作区 ÷ 该屏缩放），否则 125% 的屏会被放大两遍
+        var dpiScale = UiMetrics.DpiScaleOf(screen);
+        var scale = UiMetrics.ScaleFor(screen, dpiScale);
         var size = UiMetrics.Px(_cfg.Dock.IconSize, scale, 26, 160);
         var avail = (screen != null ? screen.WorkingArea.Width : 1920) * 0.9;
         while (size > 26 && EstimateWidth(size) > avail) size--;
         _resolvedBox = size;
+        ConfigStore.Log($"底栏尺寸：格子 {size} · 图标 {IconPxFor(size)} · 系数 {scale:0.##} · 缩放 {dpiScale:0.##} · 屏{screen?.DeviceName.Trim()}");
         return size;
     }
 
@@ -641,14 +647,19 @@ public partial class DockWindow : Window
         container.Children.Add(visual);
 
         // ---- 选中/悬停底板：单击点亮它，双击才是启动 ----
+        // 底板贴着图标画（图标 + 4 边），不再按整格撑开：格子含上下留白，
+        // 按格子画出来的底板比图标高一截，看着就是"高亮比图标大一圈"
         var hl = new Border
         {
-            CornerRadius = new CornerRadius(Math.Max(6, box * 0.24)),
+            Width = iconPx + 8,
+            Height = iconPx + 8,
+            CornerRadius = new CornerRadius(Math.Max(6, iconPx * 0.30)),
             Background = Brushes.Transparent,
             BorderThickness = new Thickness(1),
             BorderBrush = Brushes.Transparent,
             IsHitTestVisible = false,
-            Margin = new Thickness(-2)
+            HorizontalAlignment = HorizontalAlignment.Center,
+            VerticalAlignment = VerticalAlignment.Center
         };
         container.Children.Insert(0, hl);
 
@@ -845,6 +856,16 @@ public partial class DockWindow : Window
     {
         var screens = System.Windows.Forms.Screen.AllScreens;
         if (screens.Length == 0) return null;
+
+        // 拖到自由位置时以"它实际停在哪块屏"为准：
+        // 拿主屏的分辨率去算副屏上的底栏尺寸，两块屏的图标和高亮就会一大一小
+        var anchor = (_cfg.Placement.Anchor ?? "").Trim().ToLowerInvariant();
+        if (anchor == "free" && _cfg.Placement.DockLeft is { } l && _cfg.Placement.DockTop is { } t)
+        {
+            var at = System.Windows.Forms.Screen.FromPoint(
+                new System.Drawing.Point((int)Math.Round(l), (int)Math.Round(t)));
+            if (at != null) return at;
+        }
 
         var idx = _cfg.Placement.MonitorIndex;
         if (idx == -1) return screens.FirstOrDefault(s => s.Primary) ?? screens[0];      // 主屏

@@ -13,6 +13,19 @@ internal static class Native
     [StructLayout(LayoutKind.Sequential)]
     internal struct RECT { public int Left, Top, Right, Bottom; }
 
+    /// <summary>WM_WINDOWPOSCHANGING 的载荷：改 hwndInsertAfter 就能决定这次改动落到哪一层</summary>
+    [StructLayout(LayoutKind.Sequential)]
+    internal struct WINDOWPOS
+    {
+        public IntPtr hwnd;
+        public IntPtr hwndInsertAfter;
+        public int x, y, cx, cy;
+        public uint flags;
+    }
+
+    internal const int WM_WINDOWPOSCHANGING = 0x0046;
+    internal const int WM_ACTIVATE = 0x0006;
+
     [DllImport("user32.dll")] internal static extern bool GetCursorPos(out POINT p);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] internal static extern IntPtr FindWindow(string cls, string title);
     [DllImport("user32.dll")] internal static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
