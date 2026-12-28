@@ -268,10 +268,10 @@
                                                 Margin="0,0,4,0" ToolTip="始终显示"/>
                                         <Button x:Name="FsModeWin" Content="Win唤出" Tag="nodrag"
                                                 Style="{StaticResource FlatButton}" FontSize="11.5" Padding="10,4"
-                                                Margin="0,0,4,0" ToolTip="隐藏，Win 键呼出"/>
+                                                Margin="0,0,4,0" ToolTip="隐藏，Win 键唤出、再按收起"/>
                                         <Button x:Name="FsModeHover" Content="鼠标靠近" Tag="nodrag"
                                                 Style="{StaticResource FlatButton}" FontSize="11.5" Padding="10,4"
-                                                ToolTip="隐藏，鼠标靠近或 Win 键呼出"/>
+                                                ToolTip="隐藏，鼠标靠近或 Win 键唤出"/>
                                     </StackPanel>
                                 </Grid>
 
@@ -283,10 +283,10 @@
                                                 Margin="0,0,4,0" ToolTip="始终显示"/>
                                         <Button x:Name="NsModeWin" Content="Win唤出" Tag="nodrag"
                                                 Style="{StaticResource FlatButton}" FontSize="11.5" Padding="10,4"
-                                                Margin="0,0,4,0" ToolTip="隐藏，Win 键呼出"/>
+                                                Margin="0,0,4,0" ToolTip="隐藏，Win 键唤出、再按收起"/>
                                         <Button x:Name="NsModeHover" Content="鼠标靠近" Tag="nodrag"
                                                 Style="{StaticResource FlatButton}" FontSize="11.5" Padding="10,4"
-                                                ToolTip="隐藏，鼠标靠近或 Win 键呼出"/>
+                                                ToolTip="隐藏，鼠标靠近或 Win 键唤出"/>
                                     </StackPanel>
                                 </Grid>
                             </StackPanel>

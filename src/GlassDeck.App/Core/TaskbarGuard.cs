@@ -8,9 +8,9 @@ namespace GlassDeck.Core;
 
 /// <summary>
 /// 全屏应用避让的是**系统任务栏**，不是 GlassDeck 自己的底部栏：
-/// 前台独占全屏 / 无边框全屏时把系统任务栏藏起来；Win 键或临时热键呼出后停留一会儿，
-/// 鼠标离开任务栏且仍在全屏中再收回去。退出全屏后恢复可见。
-/// 判定与临时呼出都只读前台窗口和光标位置，不模拟鼠标键盘、不抢焦点。
+/// 前台独占全屏 / 无边框全屏时把系统任务栏藏起来；Win 键把任务栏唤出后就一直保持，
+/// 再按一次 Win 键收起。退出全屏后恢复可见。
+/// 判定与唤出都只读前台窗口和光标位置，不模拟鼠标键盘、不抢焦点。
 /// </summary>
 public static class TaskbarGuard
 {
@@ -20,8 +20,10 @@ public static class TaskbarGuard
     /// <summary>当前这些任务栏窗口是不是我们避让逻辑藏起来的（区别于用户手动用热键藏任务栏）</summary>
     private static readonly HashSet<IntPtr> _hiddenTrays = new();
     private static int? _taskbarHeight;
-    /// <summary>被 Win 键 / 临时热键呼出后，保持显示到这个时刻为止</summary>
-    private static DateTime _revealedUntil = DateTime.MinValue;
+    /// <summary>Win 键唤出后钉住：保持显示，再按一次才收起</summary>
+    private static bool _pinnedOpen;
+    /// <summary>鼠标刚离开任务栏的一小段缓冲，避免贴边时来回闪</summary>
+    private static DateTime _hoverUntil = DateTime.MinValue;
 
     public static void Start(Settings cfg)
     {
@@ -47,19 +49,59 @@ public static class TaskbarGuard
         ConfigStore.Log("任务栏避让：已启动（全屏 / 普通桌面行为由设置项决定）");
     }
 
-    /// <summary>Win 键或临时热键：把被避让藏起来的系统任务栏显出来，并留一段停留时间</summary>
-    public static void RevealTemporary()
+    /// <summary>
+    /// Win 键（或临时热键）：任务栏藏着的就唤出来并且一直保持，已经唤出来的再按一下收起。
+    /// 不按时间自动收，什么时候收由用户再按一次决定。
+    /// </summary>
+    public static void ToggleReveal()
     {
         if (_cfg != null && !_cfg.Taskbar.AutoDetect)
         {
             var manual = Math.Clamp(_cfg.Taskbar.ManualMode, 0, 3);
-            if (manual is 0 or 1) return;   // 常驻不需要呼出；纯隐藏模式不接受 Win / 热键临时呼出
+            if (manual is 0 or 1) return;   // 常驻不需要唤出；纯隐藏模式不接受 Win / 热键唤出
         }
 
-        var delay = _cfg == null ? 900 : Math.Max(900, _cfg.Dock.AutoHideDelayMs);
-        _revealedUntil = DateTime.Now.AddMilliseconds(delay);
-        foreach (var tray in TrayWindows()) ShowTray(tray);
-        ConfigStore.Log("任务栏避让：快捷键 / Win 键临时呼出");
+        var trays = TrayWindows();
+        if (trays.Count == 0) return;
+
+        if (!_pinnedOpen)
+        {
+            // 任务栏本来就露着（当前模式不藏）就没必要"唤出"，留给系统原生 Win 行为
+            if (_hiddenTrays.Count == 0 && !ModeHidesNow()) return;
+            _pinnedOpen = true;
+            foreach (var tray in trays) ShowTray(tray);
+            ConfigStore.Log("任务栏：Win 键唤出，保持显示（再按一次收起）");
+        }
+        else
+        {
+            _pinnedOpen = false;
+            if (ModeHidesNow())
+            {
+                foreach (var tray in trays) HideTray(tray);
+                ConfigStore.Log("任务栏：再按一次 Win 键，任务栏收起");
+            }
+            else
+            {
+                ConfigStore.Log("任务栏：再按一次 Win 键，但当前模式是常驻，保持显示");
+            }
+        }
+    }
+
+    /// <summary>自检用：说清现在藏了几个任务栏、Win 键是不是钉着的</summary>
+    internal static string ProbeState() =>
+        $"藏起 {_hiddenTrays.Count} 个 · 钉住={_pinnedOpen} · 该藏={ModeHidesNow()}";
+
+    /// <summary>按当前状态判断任务栏此刻该不该藏（用来决定"收起"要不要真的动手）</summary>
+    private static bool ModeHidesNow()
+    {
+        if (_cfg == null) return false;
+        if (!_cfg.Taskbar.AutoDetect)
+            return Math.Clamp(_cfg.Taskbar.ManualMode, 0, 3) != 0;
+
+        var mode = ForegroundIsFullscreen()
+            ? Math.Clamp(_cfg.Taskbar.FullscreenMode, 0, 2)
+            : Math.Clamp(_cfg.Taskbar.NormalMode, 0, 2);
+        return mode != 0;
     }
 
     /// <summary>自动识别开启时循环快捷键无效；关闭后在 Win 唤出 / 鼠标靠近之间互斥切换</summary>
@@ -94,6 +136,7 @@ public static class TaskbarGuard
     private static void SetManualMode(int mode)
     {
         _cfg.Taskbar.ManualMode = Math.Clamp(mode, 0, 3);
+        _pinnedOpen = false;   // 换模式时把"Win 键钉住"的状态清掉，按新模式重新判定
         ConfigStore.Save(_cfg);
         ConfigStore.Log($"任务栏手动模式：{ManualModeName(_cfg.Taskbar.ManualMode)}");
         ApplyManualMode();
@@ -185,12 +228,12 @@ public static class TaskbarGuard
                 ? Math.Clamp(_cfg?.Taskbar.FullscreenMode ?? 1, 0, 2)
                 : Math.Clamp(_cfg?.Taskbar.NormalMode ?? 0, 0, 2);
 
-            // 0=常驻；1=隐藏，只靠 Win / 临时热键呼出；2=自动隐藏，鼠标靠近也呼出
+            // 0=常驻；1=隐藏，靠 Win / 热键唤出；2=自动隐藏，鼠标靠近或 Win / 热键唤出
             var keepHidden = mode != 0;
-            var temporarilyShown = DateTime.Now < _revealedUntil;
-            var hover = mode == 2 && CursorNearAny(trays);
-            if (hover) _revealedUntil = DateTime.Now.AddSeconds(1.0);
-            var shouldHide = keepHidden && !temporarilyShown && !hover;
+            var hoverNow = mode == 2 && CursorNearAny(trays);
+            if (hoverNow) _hoverUntil = DateTime.Now.AddSeconds(0.8);
+            var hovering = DateTime.Now < _hoverUntil;
+            var shouldHide = keepHidden && !_pinnedOpen && !hovering;
 
             // 主副屏任务栏必须同步：同一模式下所有显示器的任务栏一起显示或隐藏
             foreach (var tray in trays)
@@ -210,17 +253,17 @@ public static class TaskbarGuard
         var trays = TrayWindows();
         if (trays.Count == 0) return;
 
+        // 0=常驻；1=纯隐藏；2=Win / 热键唤出（再按收起）；3=鼠标靠近或 Win / 热键唤出
         var mode = _cfg == null ? 0 : Math.Clamp(_cfg.Taskbar.ManualMode, 0, 3);
-        var temporarilyShown = DateTime.Now < _revealedUntil;
-        var hover = mode == 3 && CursorNearAny(trays);
-        if (hover) _revealedUntil = DateTime.Now.AddSeconds(1.0);
+        var hoverNow = mode == 3 && CursorNearAny(trays);
+        if (hoverNow) _hoverUntil = DateTime.Now.AddSeconds(0.8);
+        var hovering = DateTime.Now < _hoverUntil;
 
-        // 0=常驻；1=纯隐藏；2=Win / 临时热键唤出；3=鼠标靠近或 Win / 临时热键唤出
         var shouldHide = mode switch
         {
-            1 => true,
-            2 => !temporarilyShown,
-            3 => !temporarilyShown && !hover,
+            1 => !_pinnedOpen,
+            2 => !_pinnedOpen,
+            3 => !_pinnedOpen && !hovering,
             _ => false
         };
 

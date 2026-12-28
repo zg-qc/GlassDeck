@@ -24,11 +24,11 @@ public static class Hotkeys
     /// <summary>上一次 Apply 的结果描述，设置页直接显示它</summary>
     public static string Status { get; private set; } = "尚未注册";
 
-    /// <summary>全局热键：全屏占用时把系统任务栏临时叫出来</summary>
+    /// <summary>全局热键：全屏占用时把系统任务栏唤出 / 再按收起</summary>
     public static event Action RevealTaskbarRequested;
     /// <summary>全局热键：按当前前台状态循环切换任务栏模式</summary>
     public static event Action CycleTaskbarModeRequested;
-    /// <summary>只观察、不拦截：按下左右 Win 键时通知一次，由任务栏避让逻辑决定要不要临时呼出</summary>
+    /// <summary>只观察、不拦截：按下左右 Win 键时通知一次，由任务栏避让逻辑决定唤出还是收起</summary>
     public static event Action WinKeyPressed;
 
     private static Native.LowLevelProc _lowLevelProc;

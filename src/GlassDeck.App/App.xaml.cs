@@ -86,12 +86,12 @@ public partial class App : Application
         try { Hotkeys.Start(Cfg); }
         catch (Exception ex) { ConfigStore.Log("快捷键初始化失败：" + ex.Message); }
 
-        // 全屏避让针对的是系统任务栏：临时热键 / Win 键把被藏起来的任务栏叫出来（回调切回 UI 线程）
+        // 全屏避让针对的是系统任务栏：Win 键 / 热键把被藏起来的任务栏唤出，再按一次收起（回调切回 UI 线程）
         try { TaskbarGuard.Start(Cfg); }
         catch (Exception ex) { ConfigStore.Log("任务栏避让初始化失败：" + ex.Message); }
-        Hotkeys.RevealTaskbarRequested += () => Dispatcher.BeginInvoke(new Action(() => TaskbarGuard.RevealTemporary()));
+        Hotkeys.RevealTaskbarRequested += () => Dispatcher.BeginInvoke(new Action(() => TaskbarGuard.ToggleReveal()));
         Hotkeys.CycleTaskbarModeRequested += () => Dispatcher.BeginInvoke(new Action(() => TaskbarGuard.CycleCurrentMode()));
-        Hotkeys.WinKeyPressed += () => Dispatcher.BeginInvoke(new Action(() => TaskbarGuard.RevealTemporary()));
+        Hotkeys.WinKeyPressed += () => Dispatcher.BeginInvoke(new Action(() => TaskbarGuard.ToggleReveal()));
 
         // 换壁纸 / 切主题：静态快照必须重建，否则 Dock 和面板上还挂着上一张壁纸
         try
@@ -216,6 +216,10 @@ public partial class App : Application
                 // 诊断用自检：直接用更新检查的网络栈去访问 GitHub（验证 hosts 被改坏时能否兜底）
                 if (e.Args.Any(a => string.Equals(a, "--selftest-net", StringComparison.OrdinalIgnoreCase)))
                     _ = RunNetSelfTestAsync();
+
+                // 诊断用自检：Win 键唤出 / 收起两下，看任务栏真的藏了还是露了（不动鼠标键盘，直接调内部接口）
+                if (e.Args.Any(a => string.Equals(a, "--selftest-taskbar", StringComparison.OrdinalIgnoreCase)))
+                    _ = RunTaskbarSelfTestAsync();
 
                 // 诊断用自检：底栏右键菜单链路（原生菜单能否为固定项构建 + 分组名单是否同一份），不弹菜单
                 if (e.Args.Any(a => string.Equals(a, "--selftest-dockmenu", StringComparison.OrdinalIgnoreCase)))
@@ -1110,6 +1114,34 @@ public partial class App : Application
 
         try { File.WriteAllText(Path.Combine(ConfigStore.RootDir, "selftest-net.log"), sb.ToString()); }
         catch { }
+        Shutdown();
+    }
+
+    /// <summary>
+    /// 任务栏自检：直接调 Win 键切换接口两下，看任务栏是真的藏了/露了。
+    /// 只动系统任务栏的可见性，不模拟键盘鼠标，结束留在"收起"状态（跟平时一样）。
+    /// </summary>
+    private async Task RunTaskbarSelfTestAsync()
+    {
+        var sb = new System.Text.StringBuilder();
+        sb.AppendLine("任务栏自检 " + DateTime.Now.ToString("s"));
+        try
+        {
+            await Task.Delay(1500);
+            sb.AppendLine("自动识别 = " + Cfg.Taskbar.AutoDetect + "，手动模式 = " + Cfg.Taskbar.ManualMode);
+            sb.AppendLine("初始：" + TaskbarGuard.ProbeState());
+
+            TaskbarGuard.ToggleReveal();
+            await Task.Delay(700);
+            sb.AppendLine("第一次 Win（应当唤出）：" + TaskbarGuard.ProbeState());
+
+            TaskbarGuard.ToggleReveal();
+            await Task.Delay(700);
+            sb.AppendLine("第二次 Win（应当收起）：" + TaskbarGuard.ProbeState());
+        }
+        catch (Exception ex) { sb.AppendLine("自检异常：" + ex); }
+
+        try { File.WriteAllText(Path.Combine(ConfigStore.RootDir, "selftest-taskbar.log"), sb.ToString()); } catch { }
         Shutdown();
     }
 
