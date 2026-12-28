@@ -2017,11 +2017,16 @@ public partial class LauncherWindow : Window
         var rows = Math.Max(needRows, Math.Max(0, Math.Min(6, folder.Rows)));
         if (rows < 1) rows = 1;
 
-        var grid = new Grid { Width = cols * _tileW, HorizontalAlignment = HorizontalAlignment.Left };
+        // 框内格子要比全局格子收一圈：边框(1)+内衬(1) 吃掉 4px，框本身又比格子总和窄 6px，
+        // 再留 2px 余量，格子才不会向右下溢出、最右/最下那格的选中框压在框线上。
+        var cellW = Math.Max(1, (_tileW * cols - 12) / cols);
+        var cellH = Math.Max(1, (_tileH * rows - 12) / rows);
+
+        var grid = new Grid { Width = cols * cellW, HorizontalAlignment = HorizontalAlignment.Left };
         for (var c = 0; c < cols; c++)
-            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(_tileW) });
+            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(cellW) });
         for (var r = 0; r < rows; r++)
-            grid.RowDefinitions.Add(new RowDefinition { Height = new GridLength(_tileH) });
+            grid.RowDefinitions.Add(new RowDefinition { Height = new GridLength(cellH) });
 
         if (members.Count == 0)
         {
@@ -2052,7 +2057,7 @@ public partial class LauncherWindow : Window
 
         for (var i = 0; i < members.Count; i++)
         {
-            var cell = MakeFolderMemberTile(members[i], folder);
+            var cell = MakeFolderMemberTile(members[i], folder, cellW, cellH);
             Grid.SetRow(cell, i / cols);
             Grid.SetColumn(cell, i % cols);
             grid.Children.Add(cell);
@@ -2363,8 +2368,12 @@ public partial class LauncherWindow : Window
         MoveFolderBefore(folderId, before);
     }
 
-    /// <summary>框里的图标：点一下启动、右键出单图标菜单、按住拖可以换顺序或拖出框</summary>
-    private FrameworkElement MakeFolderMemberTile(AppEntry app, AppFolder folder)
+    /// <summary>
+    /// 框里的图标：点一下启动、右键出单图标菜单、按住拖可以换顺序或拖出框。
+    /// cellW/cellH 是框内实际格子（比全局格子小一点点），保证最右/最下那格的选中框
+    /// 和框栏边框之间留出间隙，不会压在边框上。
+    /// </summary>
+    private FrameworkElement MakeFolderMemberTile(AppEntry app, AppFolder folder, double cellW, double cellH)
     {
         var px = UiIconPx;
         var icon = BuildIconVisual(app, px);
@@ -2378,14 +2387,14 @@ public partial class LauncherWindow : Window
             FontSize = 11.5,
             TextAlignment = TextAlignment.Center,
             TextTrimming = TextTrimming.CharacterEllipsis,
-            MaxWidth = _tileW - 12,
+            MaxWidth = cellW - 12,
             Margin = new Thickness(0, 6, 0, 0)
         });
 
         var tile = new Border
         {
-            Width = _tileW - 8,
-            Height = _tileH - 8,
+            Width = cellW - 8,
+            Height = cellH - 8,
             CornerRadius = new CornerRadius(12),
             Background = Brushes.Transparent,
             BorderBrush = Brushes.Transparent,
@@ -4150,6 +4159,98 @@ public partial class LauncherWindow : Window
             _selected.Clear();
             ApplySelectionVisuals();
             return sb.ToString().TrimEnd();
+        }
+        catch (Exception ex) { return "自检异常：" + ex.Message; }
+    }
+
+    /// <summary>在一个格子里找磁贴（磁贴可能被包在填充层里，不能只认直接子级）</summary>
+    private FrameworkElement FindDescendantTile(DependencyObject node)
+    {
+        if (node == null) return null;
+        if (node is FrameworkElement fe && _tileView.Values.Any(v => ReferenceEquals(v, fe))) return fe;
+        var n = VisualTreeHelper.GetChildrenCount(node);
+        for (var i = 0; i < n; i++)
+        {
+            var hit = FindDescendantTile(VisualTreeHelper.GetChild(node, i));
+            if (hit != null) return hit;
+        }
+        return null;
+    }
+
+    /// <summary>
+    /// 自检：选中框栏里最右下那个图标，并量它（选中高亮）离框边还有多少像素。
+    /// 用来复现"右侧/下侧图标选中时高亮压在框线上"的问题，量化验证留了几像素间隙。
+    /// </summary>
+    internal string SelfTestFrameCorner()
+    {
+        try
+        {
+            // 框栏是挂在某个分组下的，默认视图（全部）里不一定有；先切到有框栏的分组
+            if (_folderBlocks.Count == 0 && _cfg.Folders != null)
+            {
+                foreach (var g in _cfg.Folders.Select(f => f.Group).Where(g => !string.IsNullOrWhiteSpace(g)).Distinct())
+                {
+                    _category = "g:" + g;
+                    BuildChips();
+                    ApplyFilter();
+                    var guard = 0;
+                    while (_folderBlocks.Count == 0 && guard++ < 200)
+                        Dispatcher.Invoke(new Action(() => { }), DispatcherPriority.Background);
+                    if (_folderBlocks.Count > 0) break;
+                }
+            }
+
+            if (_folderBlocks.Count == 0) return "没有框栏可测";
+
+            // 框刚建好时还没量过尺寸（ActualWidth 为 0），这里把布局推完再量
+            for (var i = 0; i < 40; i++)
+            {
+                UpdateLayout();
+                if (_folderBlocks.All(b => b.ActualWidth > 0)) break;
+                Dispatcher.Invoke(new Action(() => { }), DispatcherPriority.Render);
+            }
+
+            FrameworkElement best = null;
+            var worstGapRight = double.MaxValue;
+            var worstGapBottom = double.MaxValue;
+            var worstOverflow = double.MinValue;
+            var info = "";
+            foreach (var fe in _folderBlocks)
+            {
+                if (fe is not Border block || block.Child is not Grid grid) continue;
+
+                // 框内内容区（去掉左右/上下各 2px 的边框+内衬）能装多宽多高
+                var inset = block.BorderThickness.Left + block.Padding.Left;
+                var contentW = block.ActualWidth - inset * 2;
+                var contentH = block.ActualHeight - inset * 2;
+                var cw = grid.ColumnDefinitions.Count > 0 ? grid.ColumnDefinitions[0].ActualWidth : 0.0;
+                var rh = grid.RowDefinitions.Count > 0 ? grid.RowDefinitions[0].ActualHeight : 0.0;
+                var first = grid.Children.OfType<FrameworkElement>().FirstOrDefault();
+                var tw = first != null ? first.ActualWidth : 0.0;
+                var overflow = Math.Round(Math.Max(grid.ActualWidth - contentW, grid.ActualHeight - contentH), 1);
+                if (overflow > worstOverflow)
+                {
+                    worstOverflow = overflow;
+                    info = $"溢出 {overflow}px（框 {Math.Round(block.ActualWidth, 1)} · 设 {Math.Round(block.Width, 1)} · 格网 {Math.Round(grid.ActualWidth, 1)}x{Math.Round(grid.ActualHeight, 1)} · 列 {grid.ColumnDefinitions.Count} 行 {grid.RowDefinitions.Count} · 格 {Math.Round(cw, 1)}x{Math.Round(rh, 1)} · 磁贴宽 {Math.Round(tw, 1)} · 全局格 {Math.Round((double)_tileW, 1)}x{Math.Round((double)_tileH, 1)}）";
+                }
+
+                foreach (var child in grid.Children)
+                {
+                    if (child is not FrameworkElement cell) continue;
+                    var tile = FindDescendantTile(cell);
+                    if (tile == null) continue;
+                    var p = tile.TransformToAncestor(block).Transform(new Point(0, 0));
+                    var gapR = Math.Round(block.ActualWidth - (p.X + tile.ActualWidth), 1);
+                    var gapB = Math.Round(block.ActualHeight - (p.Y + tile.ActualHeight), 1);
+                    if (gapR < worstGapRight) { worstGapRight = gapR; best = tile; }
+                    if (gapB < worstGapBottom) worstGapBottom = gapB;
+                }
+            }
+
+            if (best == null) return "框栏里没有图标";
+            var app = _tileView.Where(k => ReferenceEquals(k.Value, best)).Select(k => k.Key).FirstOrDefault();
+            if (app != null) SelectTile(app);
+            return $"框 {_folderBlocks.Count} 个 · {info} · 最贴右边距 {worstGapRight}px · 最贴下边距 {worstGapBottom}px（边距 ≥3px 且无溢出才算不压框线）";
         }
         catch (Exception ex) { return "自检异常：" + ex.Message; }
     }

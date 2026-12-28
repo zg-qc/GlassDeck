@@ -164,6 +164,10 @@ public partial class App : Application
                 if (e.Args.Any(a => string.Equals(a, "--selftest-size", StringComparison.OrdinalIgnoreCase)))
                     _ = RunSizeSelfTestAsync();
 
+                // 诊断用自检：选中框栏最右下那个图标，量高亮离框边几像素（验证不压框线）
+                if (e.Args.Any(a => string.Equals(a, "--selftest-frame", StringComparison.OrdinalIgnoreCase)))
+                    _ = RunFrameSelfTestAsync();
+
                 // 诊断用自检：直接用更新检查的网络栈去访问 GitHub（验证 hosts 被改坏时能否兜底）
                 if (e.Args.Any(a => string.Equals(a, "--selftest-net", StringComparison.OrdinalIgnoreCase)))
                     _ = RunNetSelfTestAsync();
@@ -931,6 +935,36 @@ public partial class App : Application
         catch (Exception ex) { sb.AppendLine("自检异常：" + ex); }
 
         try { File.WriteAllText(Path.Combine(ConfigStore.RootDir, "selftest-size.log"), sb.ToString()); }
+        catch { }
+
+        Shutdown();
+    }
+
+    /// <summary>
+    /// 框栏自检：打开面板，选中框栏里最右下那个图标，量高亮离框边几像素并截图。
+    /// 验证"右侧/下侧图标选中时高亮压框线"已修掉。
+    /// </summary>
+    private async Task RunFrameSelfTestAsync()
+    {
+        var sb = new System.Text.StringBuilder();
+        try
+        {
+            sb.AppendLine("框栏自检 " + DateTime.Now.ToString("s"));
+            ShowLauncher();
+            await Task.Delay(1800);
+            if (_launcher == null) sb.AppendLine("面板没起来");
+            else
+            {
+                sb.AppendLine(_launcher.SelfTestFrameCorner());
+                await Task.Delay(300);
+                var png = Path.Combine(ConfigStore.RootDir, "selftest-frame.png");
+                _launcher.SelfTestSnapshot(png);
+                sb.AppendLine("截图 = " + png);
+            }
+        }
+        catch (Exception ex) { sb.AppendLine("自检异常：" + ex); }
+
+        try { File.WriteAllText(Path.Combine(ConfigStore.RootDir, "selftest-frame.log"), sb.ToString()); }
         catch { }
 
         Shutdown();
