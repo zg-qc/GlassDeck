@@ -3902,16 +3902,28 @@ public partial class LauncherWindow : Window
         }
 
         var isDir = Directory.Exists(path);
-        var stem = isDir ? Path.GetFileName(path) : Path.GetFileNameWithoutExtension(path);
-        var input = TextPrompt.Ask(this, "重命名", "新名字：", stem);
+        var fileName = Path.GetFileName(path);
+        // 目录没有主名/后缀之分，整名选中；文件只选中主名，后缀留在选区外——想改后缀就自己把光标挪进去改
+        var stemLen = isDir ? fileName.Length : Path.GetFileNameWithoutExtension(path).Length;
+        var input = TextPrompt.Ask(this, "重命名", "主名和后缀都能改", fileName, stemLen);
         if (input == null) return;
         input = input.Trim();
         if (input.Length == 0) return;
 
-        // 文件保留原来的扩展名，免得改个名字把关联改掉了
-        var wanted = isDir
-            ? input
-            : (Path.HasExtension(input) ? input : input + Path.GetExtension(path));
+        if (input.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0 || input.EndsWith(".") || input.EndsWith(" "))
+        {
+            ToastNote("名字里有不能用的字符");
+            return;
+        }
+
+        if (string.Equals(input, fileName, StringComparison.OrdinalIgnoreCase))
+        {
+            ToastNote("名字没变");
+            return;
+        }
+
+        // 用户输入什么就用什么：带后缀就是改后缀，不带后缀就是把后缀去掉
+        var wanted = input;
 
         if (!ShellOps.Rename(path, wanted, out var err))
         {

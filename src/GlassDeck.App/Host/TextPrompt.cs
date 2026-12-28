@@ -11,7 +11,7 @@ namespace GlassDeck.Host;
 /// </summary>
 internal static class TextPrompt
 {
-    public static string Ask(Window owner, string title, string hint, string initial = null)
+    public static string Ask(Window owner, string title, string hint, string initial = null, int selectCount = -1)
     {
         var win = new Window
         {
@@ -69,7 +69,8 @@ internal static class TextPrompt
         if (!string.IsNullOrEmpty(initial))
         {
             input.Text = initial;
-            input.SelectAll();     // 直接打字就覆盖原名，想微调再自己挪光标
+            // selectCount > 0 时只选中前面这一段（改名时只选主名、把后缀留在选区外，直接打字不会把后缀冲掉）
+            if (selectCount <= 0 || selectCount >= initial.Length) input.SelectAll();
         }
 
         var buttons = new StackPanel
@@ -109,6 +110,8 @@ internal static class TextPrompt
             }
             catch { }
             input.Focus();
+            if (selectCount > 0 && selectCount < input.Text.Length) input.Select(0, selectCount);
+            else input.SelectAll();
         };
 
         win.ShowDialog();
