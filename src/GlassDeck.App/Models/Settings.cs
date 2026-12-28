@@ -103,6 +103,10 @@ public class UpdateSettings
 public class StartupSettings
 {
     public bool Enabled { get; set; } = true;
+    /// <summary>用户是否自己动过这个开关（没动过就只维护已有的自启入口，不擅自加）</summary>
+    public bool UserSet { get; set; }
+    /// <summary>除了注册表 Run 项，再在「启动」文件夹放一个兜底快捷方式（注册表项被清理软件删掉时还能进来）</summary>
+    public bool UseShortcut { get; set; } = true;
     /// <summary>登录后延迟秒数，避开其它自启程序的争抢</summary>
     public int DelaySeconds { get; set; } = 20;
     /// <summary>启动前等待系统空闲（CPU 忙率低于阈值）</summary>

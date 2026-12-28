@@ -24,6 +24,7 @@ public sealed class TrayHost : IDisposable
             if (App.Cfg != null)
             {
                 App.Cfg.Startup.Enabled = _autoItem.Checked;
+                App.Cfg.Startup.UserSet = true;     // 用户表过态了，下次启动就照这个来，缺了就补
                 ConfigStore.Save(App.Cfg);
             }
         };

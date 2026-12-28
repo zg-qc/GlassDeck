@@ -26,6 +26,26 @@ public partial class App : Application
     {
         base.OnStartup(e);
 
+        // 开机自启最容易"看起来没启动"的地方就是启动早期抛异常、进程直接没了还什么都不留。
+        // 所以第一件事先落一条痕迹，然后把整段启动流程包起来。
+        try { BootTrace.Mark("进程启动 pid=" + Environment.ProcessId + " arg=" + string.Join(" ", e.Args)); }
+        catch { }
+
+        try { OnStartupCore(e); }
+        catch (Exception ex)
+        {
+            try { ConfigStore.Log("启动流程致命异常：" + ex); } catch { }
+            try { BootTrace.Mark("启动失败：" + ex.GetType().Name + " " + ex.Message); } catch { }
+            // 手动启动时让人看见原因；开机自启时不弹窗（用户可能根本不在电脑前），只留日志
+            if (!e.Args.Any(a => string.Equals(a, "--startup", StringComparison.OrdinalIgnoreCase)))
+            {
+                try { GlassDialog.Info(null, "GlassDeck 启动失败", ex.Message + "\n\n日志：" + ConfigStore.LogPath); } catch { }
+            }
+        }
+    }
+
+    private void OnStartupCore(StartupEventArgs e)
+    {
         var startupMode = e.Args.Any(a => string.Equals(a, "--startup", StringComparison.OrdinalIgnoreCase));
         _startupMode = startupMode;
 
@@ -34,9 +54,10 @@ public partial class App : Application
             if (string.Equals(e.Args[i], "--update-source", StringComparison.OrdinalIgnoreCase))
                 _updateSourceOverride = e.Args[i + 1];
 
-        _mutex = new Mutex(true, @"Global\GlassDeck.SingleInstance", out var created);
+        _mutex = TryTakeInstanceLock(out var created);
         if (!created)
         {
+            ConfigStore.Log("已有实例在运行，本次启动退出");
             ActivateExisting();
             Shutdown();
             return;
@@ -44,6 +65,10 @@ public partial class App : Application
 
         ConfigStore.EnsureFolders();
         Cfg = ConfigStore.Load();
+        BootTrace.Mark("配置已加载 数据目录=" + ConfigStore.RootDir);
+
+        // 自启入口每次启动都对齐一次：换机器/换目录/被清理软件删了都能自己长回来
+        try { AutoStart.Sync(Cfg.Startup); } catch (Exception ex) { ConfigStore.Log("自启同步失败：" + ex.Message); }
         // 框栏改名前建出来的默认名（「文件夹」）统一换成「框栏」，用户自己起过名字的不动
         try
         {
@@ -133,7 +158,27 @@ public partial class App : Application
 
                 ConfigStore.Log("准备显示 Dock");
                 ShowDock();
+                BootTrace.Mark("Dock 已显示：" + (_dock != null));
                 ConfigStore.Log("Dock 已显示：" + (_dock != null));
+                if (_dock == null)
+                {
+                    // 登录初期偶尔拿不到屏/窗口创建失败：隔两秒再来一次，别一次失败就整晚没底栏
+                    foreach (var delay in new[] { 2000, 5000, 10000 })
+                    {
+                        await Task.Delay(delay);
+                        try
+                        {
+                            ShowDock();
+                            if (_dock != null)
+                            {
+                                ConfigStore.Log($"Dock 重试成功（等了 {delay} ms）");
+                                BootTrace.Mark("Dock 重试成功");
+                                break;
+                            }
+                        }
+                        catch (Exception ex) { ConfigStore.Log("Dock 重试失败：" + ex.Message); }
+                    }
+                }
                 if (startupMode) ReassertDockAfterBoot();
                 ApplySavedDesktopIcons();
                 StartMemoryTrim();
@@ -1226,6 +1271,32 @@ public partial class App : Application
         try { File.WriteAllText(Path.Combine(ConfigStore.RootDir, "selftest-watch.log"), sb.ToString()); }
         catch { }
         Shutdown();
+    }
+
+    /// <summary>
+    /// 单实例锁。先按当前会话（Local\）再往全局（Global\）试：
+    /// 标准用户账号建全局对象可能没权限、多用户同机时全局锁会把别人挡在外面，
+    /// 所以以会话为单位；两种都建不出来也照常启动——多开一个实例顶多重复一份底栏，起不来才是真问题。
+    /// </summary>
+    private static Mutex TryTakeInstanceLock(out bool created)
+    {
+        created = true;
+        foreach (var name in new[] { @"Local\GlassDeck.SingleInstance", @"Global\GlassDeck.SingleInstance" })
+        {
+            try
+            {
+                var m = new Mutex(true, name, out var taken);
+                created = taken;
+                return m;
+            }
+            catch (Exception ex)
+            {
+                try { ConfigStore.Log($"单实例锁 {name} 不可用：{ex.Message}"); } catch { }
+            }
+        }
+        try { ConfigStore.Log("单实例锁全部不可用，按无锁方式启动"); } catch { }
+        created = true;
+        return null;
     }
 
     private static void ActivateExisting()

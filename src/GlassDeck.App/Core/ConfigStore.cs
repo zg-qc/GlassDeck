@@ -21,20 +21,49 @@ public static class ConfigStore
     private static string LegacyRoot => Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "GlassDeck");
 
-    public static string RootDir { get; } = ResolveRoot();
+    /// <summary>保底数据目录：用户目录永远可写，换台电脑也不会因为 D 盘不可写而启动不了</summary>
+    private static string FallbackRoot =>
+        Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "GlassDeck");
 
+    public static string RootDir { get; private set; } = ResolveRoot();
+
+    private static bool _foldersReady;
+
+    /// <summary>
+    /// 选数据目录。别的电脑上 D 盘可能是光驱、加密盘、只读盘或移动盘，
+    /// 以前只要存在 D:\ 就硬写 D:\GlassDeck\userdata，写不进去就在启动阶段直接崩，表现为"开机没启动"。
+    /// 现在只有"这个目录本来就存在且能写"才继续用它，否则退回用户目录。
+    /// </summary>
     private static string ResolveRoot()
     {
         // 1) 显式指定优先（便携/测试用）
         var env = Environment.GetEnvironmentVariable("GLASSDECK_DATA");
-        if (!string.IsNullOrWhiteSpace(env)) return env;
+        if (!string.IsNullOrWhiteSpace(env) && TryUsable(env)) return env;
 
-        // 2) 默认 D:\GlassDeck\userdata；没有 D 盘就退回用户目录，保证还能跑
+        // 2) 便携版：exe 旁边已经有 userdata
+        var portable = Path.Combine(AppContext.BaseDirectory, "userdata");
+        if (Directory.Exists(portable) && TryUsable(portable)) return portable;
+
+        // 3) 老位置 D:\GlassDeck\userdata：只有它确实存在、并且写得进去才接着用
         var dDir = @"D:\GlassDeck\userdata";
-        if (Directory.Exists(@"D:\")) return dDir;
+        if (Directory.Exists(dDir) && TryUsable(dDir)) return dDir;
 
-        return Path.Combine(
-            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "GlassDeck");
+        // 4) 其他情况一律用用户目录
+        return FallbackRoot;
+    }
+
+    /// <summary>目录能不能建、能不能写（探针文件写完就删）</summary>
+    private static bool TryUsable(string dir)
+    {
+        try
+        {
+            Directory.CreateDirectory(dir);
+            var probe = Path.Combine(dir, ".write-test");
+            File.WriteAllText(probe, "1");
+            File.Delete(probe);
+            return true;
+        }
+        catch { return false; }
     }
 
     public static string ConfigPath => Path.Combine(RootDir, "layout.json");
@@ -46,9 +75,28 @@ public static class ConfigStore
 
     public static void EnsureFolders()
     {
-        Directory.CreateDirectory(RootDir);
-        Directory.CreateDirectory(IconCacheDir);
-        Directory.CreateDirectory(UpdateCacheDir);
+        if (_foldersReady) return;
+        try
+        {
+            Directory.CreateDirectory(RootDir);
+            Directory.CreateDirectory(IconCacheDir);
+            Directory.CreateDirectory(UpdateCacheDir);
+            _foldersReady = true;
+        }
+        catch
+        {
+            // 首选目录写不进去：立刻退到用户目录，别让整个启动流程死在第一步
+            if (!string.Equals(RootDir, FallbackRoot, StringComparison.OrdinalIgnoreCase) && TryUsable(FallbackRoot))
+            {
+                var old = RootDir;
+                RootDir = FallbackRoot;
+                Directory.CreateDirectory(RootDir);
+                Directory.CreateDirectory(IconCacheDir);
+                Directory.CreateDirectory(UpdateCacheDir);
+                _foldersReady = true;
+                Log($"数据目录 {old} 不可写，改用 {RootDir}");
+            }
+        }
         TryMigrateFromLegacy();
     }
 

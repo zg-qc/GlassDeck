@@ -98,6 +98,10 @@ Filename: "{app}\GlassDeck.exe"; Description: "立即启动 GlassDeck"; Flags: n
 [UninstallRun]
 Filename: "taskkill.exe"; Parameters: "/IM GlassDeck.exe /F"; Flags: runhidden; RunOnceId: "KillDeck"
 
+[UninstallDelete]
+; 程序自己会在「启动」文件夹放一个兜底快捷方式，卸载时一起清掉
+Type: files; Name: "{userappdata}\Microsoft\Windows\Start Menu\Programs\Startup\GlassDeck.lnk"
+
 [Code]
 const
   RuntimeUrl = 'https://aka.ms/dotnet/8.0/windowsdesktop-runtime-win-x64.exe';
