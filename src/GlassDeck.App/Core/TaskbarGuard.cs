@@ -58,11 +58,19 @@ public static class TaskbarGuard
         if (_cfg != null && !_cfg.Taskbar.AutoDetect)
         {
             var manual = Math.Clamp(_cfg.Taskbar.ManualMode, 0, 3);
-            if (manual is 0 or 1) return;   // 常驻不需要唤出；纯隐藏模式不接受 Win / 热键唤出
+            if (manual is 0 or 1)
+            {
+                ConfigStore.Log($"任务栏：当前手动模式 {manual}，不响应 Win 唤出");
+                return;   // 常驻不需要唤出；纯隐藏模式不接受 Win / 热键唤出
+            }
         }
 
         var trays = TrayWindows();
-        if (trays.Count == 0) return;
+        if (trays.Count == 0)
+        {
+            ConfigStore.Log("任务栏：没找到任务栏窗口，本次按键跳过");
+            return;
+        }
 
         // 方向只看屏幕上到底露没露，不看 _pinnedOpen / _hiddenTrays 记账：
         // 这两个标志会被系统悄悄改掉（开始菜单开关、Explorer 重建任务栏都会重置窗口区域），
@@ -70,6 +78,8 @@ public static class TaskbarGuard
         var anyVisible = false;
         foreach (var tray in trays)
             if (TrayReallyVisible(tray)) { anyVisible = true; break; }
+
+        ConfigStore.Log($"任务栏：判定 模式={_cfg?.Taskbar.ManualMode} 自动={_cfg?.Taskbar.AutoDetect} 窗口={trays.Count} 可见={anyVisible} 钉住={_pinnedOpen}");
 
         if (!anyVisible)
         {
@@ -329,6 +339,17 @@ public static class TaskbarGuard
         _hiddenTrays.Remove(tray);
         RestoreTrayRegion(tray);
         ShowTaskbarTree(tray);
+
+        // 前台若是无边框全屏窗口（浏览器全屏、播放器、WPS 全屏），光恢复区域任务栏还是压在它下面，
+        // 用户按一下看不到任何变化就会再按一下。提一下 Z 序：先置顶、马上退回普通层，
+        // 只把任务栏抬到普通窗口之上，不长期占着 TopMost。
+        try
+        {
+            const uint flags = Native.SWP_NOMOVE | Native.SWP_NOSIZE | Native.SWP_NOACTIVATE | Native.SWP_SHOWWINDOW;
+            Native.SetWindowPos(tray, Native.HWND_TOPMOST, 0, 0, 0, 0, flags);
+            Native.SetWindowPos(tray, Native.HWND_NOTOPMOST, 0, 0, 0, 0, flags);
+        }
+        catch { /* 抬不起来不影响已经恢复的显示 */ }
     }
 
     private static void EnsureHidden(IntPtr tray)
@@ -427,17 +448,45 @@ public static class TaskbarGuard
                && r.Right >= b.Right - tol && r.Bottom >= b.Bottom - tol;
     }
 
+    /// <summary>
+    /// 任务栏窗口列表。之前只靠 EnumWindows 每次现枚举：
+    /// 开始菜单一开一合、任务栏 XAML 岛重建的那一瞬间，枚举会漏掉 Shell_TrayWnd 返回空列表，
+    /// 于是这一次按键被判成“没找到任务栏窗口”直接跳过——用户看到的就是“第一下没用、第二下才动”。
+    /// 现在顺序改成：先认缓存里还活着的句柄，再按类名直查主/副任务栏，最后枚举兜底补多屏。
+    /// </summary>
     private static List<IntPtr> TrayWindows()
     {
         var list = new List<IntPtr>();
+
+        foreach (var h in _trayCache)
+            if (Native.IsWindow(h) && !list.Contains(h)) list.Add(h);
+
+        AddTray(list, Native.FindWindow("Shell_TrayWnd", null));
+        AddTray(list, Native.FindWindow("Shell_SecondaryTrayWnd", null));
+
         EnumWindows((h, _) =>
         {
             var cls = ClassOf(h);
-            if (cls == "Shell_TrayWnd" || cls == "Shell_SecondaryTrayWnd") list.Add(h);
+            if (cls is "Shell_TrayWnd" or "Shell_SecondaryTrayWnd") AddTray(list, h);
             return true;
         }, IntPtr.Zero);
+
+        if (list.Count > 0)
+        {
+            _trayCache.Clear();
+            _trayCache.AddRange(list);
+        }
         return list;
     }
+
+    private static void AddTray(List<IntPtr> list, IntPtr h)
+    {
+        if (h == IntPtr.Zero || list.Contains(h)) return;
+        list.Add(h);
+    }
+
+    /// <summary>上次解析到的任务栏句柄（只在窗口真的销毁后才失效）</summary>
+    private static readonly List<IntPtr> _trayCache = new();
 
     private delegate bool EnumProc(IntPtr hWnd, IntPtr lParam);
 
