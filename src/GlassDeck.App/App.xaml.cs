@@ -91,7 +91,13 @@ public partial class App : Application
         catch (Exception ex) { ConfigStore.Log("任务栏避让初始化失败：" + ex.Message); }
         Hotkeys.RevealTaskbarRequested += () => Dispatcher.BeginInvoke(new Action(() => TaskbarGuard.ToggleReveal()));
         Hotkeys.CycleTaskbarModeRequested += () => Dispatcher.BeginInvoke(new Action(() => TaskbarGuard.CycleCurrentMode()));
-        Hotkeys.WinKeyPressed += () => Dispatcher.BeginInvoke(new Action(() => TaskbarGuard.ToggleReveal()));
+        // WinKeyPressed 来自独立钩子线程，这里先切回 UI 线程再动任务栏；
+        // 顺手写一行“收到第几次按下”，用来和后面的决策日志对上账（只写 UI 线程，不进钩子回调）
+        Hotkeys.WinKeyPressed += () => Dispatcher.BeginInvoke(new Action(() =>
+        {
+            ConfigStore.Log($"Win 键：收到按下（第 {Hotkeys.WinPressSeq} 次）");
+            TaskbarGuard.ToggleReveal();
+        }));
 
         // 换壁纸 / 切主题：静态快照必须重建，否则 Dock 和面板上还挂着上一张壁纸
         try
