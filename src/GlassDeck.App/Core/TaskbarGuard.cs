@@ -340,6 +340,29 @@ public static class TaskbarGuard
     }
 
     /// <summary>
+    /// 退出 / 卸载兜底：不看内部状态，把所有显示器任务栏区域清掉、重新显示并归位。
+    /// 进程被强杀时 _hiddenTrays 是空的，Restore() 什么都不做，剩下一条看不见的任务栏；
+    /// 这里按窗口枚举重来一遍，跑完就是系统原样子。
+    /// </summary>
+    public static void RestoreAllForce()
+    {
+        var n = 0;
+        foreach (var tray in TrayWindows())
+        {
+            try
+            {
+                RestoreTrayRegion(tray);
+                ShowTaskbarTree(tray);
+                n++;
+            }
+            catch { }
+        }
+        _hiddenTrays.Clear();
+        _pinnedOpen = false;
+        if (n > 0) ConfigStore.Log($"任务栏避让：已强制恢复 {n} 个任务栏");
+    }
+
+    /// <summary>
     /// 该藏就藏：记账里没有它，或者记账说藏着但屏幕其实露着（区域被系统清掉了），都要补一刀。
     /// 以前是“已在集合里就直接 return”，结果是系统把区域改回来之后永远修不回去。
     /// </summary>

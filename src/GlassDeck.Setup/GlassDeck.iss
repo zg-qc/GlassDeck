@@ -96,7 +96,10 @@ Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: 
 Filename: "{app}\GlassDeck.exe"; Description: "立即启动 GlassDeck"; Flags: nowait postinstall skipifsilent; Check: HasDotnetDesktop8
 
 [UninstallRun]
+; 先把进程关掉，再让程序自己把系统桌面还原（桌面图标放回来、任务栏区域恢复正常）。
+; 顺序不能反：程序还在跑的话，它每秒一次的避让逻辑会把刚恢复的任务栏又藏回去。
 Filename: "taskkill.exe"; Parameters: "/IM GlassDeck.exe /F"; Flags: runhidden; RunOnceId: "KillDeck"
+Filename: "{app}\GlassDeck.exe"; Parameters: "--restore-desktop"; Flags: runhidden; RunOnceId: "RestoreDesktop"
 
 [UninstallDelete]
 ; 程序自己会在「启动」文件夹放一个兜底快捷方式，卸载时一起清掉

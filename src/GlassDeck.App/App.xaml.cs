@@ -46,6 +46,21 @@ public partial class App : Application
 
     private void OnStartupCore(StartupEventArgs e)
     {
+        // 卸载器 / 排障用：只把桌面和任务栏还原成系统原样，不起窗口、不占单实例锁
+        if (e.Args.Any(a => string.Equals(a, "--restore-desktop", StringComparison.OrdinalIgnoreCase)))
+        {
+            try
+            {
+                ConfigStore.EnsureFolders();
+                Cfg = ConfigStore.Load();
+                DesktopTakeover.RestoreSystemDesktop("卸载前还原");
+                BootTrace.Mark("已按 --restore-desktop 还原桌面");
+            }
+            catch (Exception ex) { ConfigStore.Log("还原桌面临时失败：" + ex.Message); }
+            Shutdown();
+            return;
+        }
+
         var startupMode = e.Args.Any(a => string.Equals(a, "--startup", StringComparison.OrdinalIgnoreCase));
         _startupMode = startupMode;
 
@@ -234,6 +249,10 @@ public partial class App : Application
                 // 诊断用自检：桌面监听（在临时目录里造文件，验证新增/改名/删除/垃圾过滤），不碰真实桌面
                 if (e.Args.Any(a => string.Equals(a, "--selftest-watch", StringComparison.OrdinalIgnoreCase)))
                     _ = RunWatchSelfTestAsync();
+
+                // 诊断用自检：更新弹窗的尺寸与滚动（拿一段很长的说明，量高度是否压在屏幕内）
+                if (e.Args.Any(a => string.Equals(a, "--selftest-dialog", StringComparison.OrdinalIgnoreCase)))
+                    RunDialogSelfTest();
 
                 if (Cfg.Update.AutoCheck)
                 {                    // 不轮询：启动后只查一次，错开 15 秒避免和 Dock 首帧抢资源
@@ -807,7 +826,10 @@ public partial class App : Application
 
             var m = check.Manifest;
             var size = m.Size > 0 ? $"，约 {UpdateService.Mb(m.Size)}" : "";
-            var notes = string.IsNullOrWhiteSpace(m.Notes) ? "" : "\n\n更新内容：\n" + m.Notes.Trim();
+            var notesBody = (m.Notes ?? "").Trim();
+            // 说明正文第一行往往就是"本次更新"，弹窗外面已经有一行"更新内容："了，留着重复
+            if (notesBody.StartsWith("本次更新")) notesBody = notesBody.Substring(4).TrimStart();
+            var notes = notesBody.Length == 0 ? "" : "\n\n更新内容：\n" + notesBody;
             var ask =
                 $"新版本 {m.Version}{size}（当前 {check.Current}）。{notes}\n\n" +
                 "更新会短暂退出并自动重启，配置和布局不受影响。";
@@ -1223,6 +1245,83 @@ public partial class App : Application
     }
 
     /// <summary>
+    /// 更新弹窗自检：喂一段真实的 Markdown 长说明，量弹窗高度有没有压在屏幕工作区内、
+    /// 正文是不是变成了可滚动，顺手截一张图留证。不动鼠标键盘。
+    /// </summary>
+    private void RunDialogSelfTest()
+    {
+        var sb = new System.Text.StringBuilder();
+        sb.AppendLine("更新弹窗自检 " + DateTime.Now.ToString("s"));
+        var png = Path.Combine(ConfigStore.RootDir, "selftest-dialog.png");
+
+        var markdown =
+            "## 本次更新\n\n### 新增\n" +
+            string.Join("\n", Enumerable.Range(1, 5).Select(i => $"- **第 {i} 条**：这是一段用来撑高弹窗的说明，写得和真实更新说明一样长，方便验证滚动条。")) +
+            "\n\n### 修复\n" +
+            string.Join("\n", Enumerable.Range(1, 12).Select(i => $"- **修复 {i}**：这一行只是测试数据，用来确认正文超过屏幕高度时会出现滑块而不是把窗口撑出屏幕。")) +
+            "\n\n### 说明\n- 升级后第一次打开面板可能略慢一点。\n";
+
+        try
+        {
+            var json = "{\"version\":\"9.9.9\",\"notes\":" + JsonSerializer.Serialize(markdown) + "}";
+            var parsed = UpdateManifest.Parse(json);
+            var notes = parsed?.Notes ?? "";
+            sb.AppendLine($"Markdown 压平：长度 {notes.Length}，仍有星号={notes.Contains("**")}，仍有井号={notes.Contains("#")}，列表行数={notes.Split('\n').Count(l => l.StartsWith("· "))}");
+
+            var text = "新版本 9.9.9，约 2.2 MB（当前 1.1.5 版）。\n\n更新内容：\n" + notes +
+                       "\n\n更新会短暂退出并自动重启，配置和布局不受影响。";
+
+            GlassDialog.Shown = (win, scroll) =>
+            {
+                try
+                {
+                    win.UpdateLayout();
+                    scroll.UpdateLayout();
+                    var wa = ScreenCenter.WorkArea(null);
+                    sb.AppendLine($"屏幕工作区 {wa.Width:F0}x{wa.Height:F0}");
+                    sb.AppendLine($"弹窗 {win.ActualWidth:F0}x{win.ActualHeight:F0}，顶 {win.Top:F0}，底 {win.Top + win.ActualHeight:F0}");
+                    sb.AppendLine($"正文可视 {scroll.ViewportHeight:F0}px，内容总高 {scroll.ViewportHeight + scroll.ScrollableHeight:F0}px，可滚动 {scroll.ScrollableHeight > 1}");
+                    sb.AppendLine($"整体在屏内 = {win.Top >= wa.Top - 1 && win.Top + win.ActualHeight <= wa.Bottom + 1}");
+                }
+                catch (Exception ex) { sb.AppendLine("测量异常：" + ex.Message); }
+
+                Dispatcher.BeginInvoke(new Action(() =>
+                {
+                    try
+                    {
+                        var src = System.Windows.PresentationSource.FromVisual(win);
+                        var mat = src?.CompositionTarget?.TransformToDevice ?? System.Windows.Media.Matrix.Identity;
+                        var x = (int)Math.Round(win.Left * mat.M11);
+                        var y = (int)Math.Round(win.Top * mat.M22);
+                        var w = Math.Max(1, (int)Math.Round(win.ActualWidth * mat.M11));
+                        var h = Math.Max(1, (int)Math.Round(win.ActualHeight * mat.M22));
+                        using (var bmp = new System.Drawing.Bitmap(w, h))
+                        {
+                            using (var g = System.Drawing.Graphics.FromImage(bmp))
+                                g.CopyFromScreen(x, y, 0, 0, new System.Drawing.Size(w, h));
+                            bmp.Save(png, System.Drawing.Imaging.ImageFormat.Png);
+                        }
+                    }
+                    catch (Exception ex) { sb.AppendLine("截图失败：" + ex.Message); }
+
+                    try { File.WriteAllText(Path.Combine(ConfigStore.RootDir, "selftest-dialog.log"), sb.ToString()); } catch { }
+                    try { win.Close(); } catch { }
+                    GlassDialog.Shown = null;
+                    Shutdown();
+                }), DispatcherPriority.ApplicationIdle);
+            };
+
+            Dispatcher.InvokeAsync(() => GlassDialog.Info(null, "GlassDeck 更新", text));
+        }
+        catch (Exception ex)
+        {
+            sb.AppendLine("自检异常：" + ex);
+            try { File.WriteAllText(Path.Combine(ConfigStore.RootDir, "selftest-dialog.log"), sb.ToString()); } catch { }
+            Shutdown();
+        }
+    }
+
+    /// <summary>
     /// 桌面监听自检：在临时目录里造文件、改名、删除，验证去抖后的批次内容；
     /// 再加两个垃圾文件（desktop.ini / *.crdownload），确认不会当成新图标。全程不碰真实桌面。
     /// </summary>
@@ -1348,8 +1447,7 @@ public partial class App : Application
     private void ExitApp()
     {
         NewIconPrompt.CloseIfOpen();      // 还开着分组提示卡就先关掉，别卡在模态循环里
-        DesktopTakeover.Shutdown("用户退出程序");
-        TaskbarGuard.Restore();
+        DesktopTakeover.Shutdown("用户退出程序");   // 图标 + 任务栏一起还给系统
         _dock?.Close();
         _tray?.Dispose();
         Shutdown();
@@ -1361,7 +1459,8 @@ public partial class App : Application
         try { _deskWatch?.Dispose(); } catch { }
         _deskWatch = null;
 
-        // 桌面接管必须在这里收尾：不管从哪条路退出，系统桌面图标都要还回去
+        // 桌面接管必须在这里收尾：不管从哪条路退出（托盘退出 / 底栏菜单 / 更新重启），
+        // 系统桌面图标、任务栏都要还回去，不能留个空桌面给用户
         try { DesktopTakeover.Shutdown("程序退出"); } catch { }
         try
         {

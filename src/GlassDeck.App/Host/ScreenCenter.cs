@@ -11,32 +11,40 @@ namespace GlassDeck.Host;
 /// </summary>
 internal static class ScreenCenter
 {
+    /// <summary>父窗口所在那块屏的工作区（WPF 逻辑单位）；没有父窗口时用主屏</summary>
+    public static Rect WorkArea(Window reference)
+    {
+        var sx = 1.0;
+        var sy = 1.0;
+        var screen = System.Windows.Forms.Screen.PrimaryScreen;
+
+        if (reference != null)
+        {
+            var dpi = VisualTreeHelper.GetDpi(reference);
+            sx = dpi.DpiScaleX <= 0 ? 1 : dpi.DpiScaleX;
+            sy = dpi.DpiScaleY <= 0 ? 1 : dpi.DpiScaleY;
+
+            var handle = new WindowInteropHelper(reference).Handle;
+            if (handle != IntPtr.Zero) screen = System.Windows.Forms.Screen.FromHandle(handle);
+        }
+
+        var wa = screen.WorkingArea;
+        return new Rect(wa.Left / sx, wa.Top / sy, wa.Width / sx, wa.Height / sy);
+    }
+
     public static void Apply(Window win, Window reference)
     {
         try
         {
-            var sx = 1.0;
-            var sy = 1.0;
-            var screen = System.Windows.Forms.Screen.PrimaryScreen;
+            var wa = WorkArea(reference);
+            var w = win.ActualWidth > 0 ? win.ActualWidth : win.Width;
+            var h = win.ActualHeight > 0 ? win.ActualHeight : win.Height;
 
-            if (reference != null)
-            {
-                var dpi = VisualTreeHelper.GetDpi(reference);
-                sx = dpi.DpiScaleX <= 0 ? 1 : dpi.DpiScaleX;
-                sy = dpi.DpiScaleY <= 0 ? 1 : dpi.DpiScaleY;
-
-                var handle = new WindowInteropHelper(reference).Handle;
-                if (handle != IntPtr.Zero) screen = System.Windows.Forms.Screen.FromHandle(handle);
-            }
-
-            var wa = screen.WorkingArea;
-            var left = wa.Left / sx;
-            var top = wa.Top / sy;
-            var width = wa.Width / sx;
-            var height = wa.Height / sy;
-
-            win.Left = left + (width - win.ActualWidth) / 2;
-            win.Top = top + (height - win.ActualHeight) / 2;
+            // 比屏幕还大就贴左上角，别算出负数坐标把标题和按钮顶到屏幕外
+            var maxLeft = Math.Max(wa.Left, wa.Right - w);
+            var maxTop = Math.Max(wa.Top, wa.Bottom - h);
+            win.Left = Math.Clamp(wa.Left + (wa.Width - w) / 2, wa.Left, maxLeft);
+            win.Top = Math.Clamp(wa.Top + (wa.Height - h) / 2, wa.Top, maxTop);
         }
         catch { }
     }

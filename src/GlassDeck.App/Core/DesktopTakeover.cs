@@ -115,8 +115,56 @@ public static class DesktopTakeover
     /// </summary>
     public static void Shutdown(string reason)
     {
-        if (!IsActive) return;
-        try { Exit(reason); } catch { }
+        try { RestoreSystemDesktop(reason); } catch { }
+    }
+
+    /// <summary>
+    /// 退出 / 卸载时把系统桌面还原成接管前的样子：
+    /// 1) 我们藏过的系统桌面图标放回来（接管状态、崩溃标记、快捷键藏的三种都算）；
+    /// 2) 清掉接管标记和崩溃计数，别让下次启动又按"上次是藏着的"重来；
+    /// 3) 把任务栏区域强制恢复（被强杀时内部状态是空的，靠枚举重来一遍）。
+    /// 用户自己用系统方式藏的图标（我们没记录过）保持不动。
+    /// </summary>
+    public static bool RestoreSystemDesktop(string reason)
+    {
+        var changed = false;
+
+        bool hiddenByUs;
+        try
+        {
+            hiddenByUs = IsActive
+                         || File.Exists(FlagPath)
+                         || (App.Cfg?.Desktop != null && App.Cfg.Desktop.IconsHidden);
+        }
+        catch { hiddenByUs = IsActive; }
+
+        try { StopWatcher(); } catch { }
+
+        if (hiddenByUs)
+        {
+            try { if (Hotkeys.SetDesktopIconsVisible(true)) changed = true; }
+            catch (Exception ex) { ConfigStore.Log("还原系统桌面图标失败：" + ex.Message); }
+        }
+
+        IsActive = false;
+        try { if (File.Exists(FlagPath)) File.Delete(FlagPath); } catch { }
+        try { if (File.Exists(CrashPath)) File.Delete(CrashPath); } catch { }
+
+        try
+        {
+            if (App.Cfg?.Desktop != null)
+            {
+                App.Cfg.Desktop.Enabled = false;
+                App.Cfg.Desktop.IconsHidden = false;
+                ConfigStore.Save(App.Cfg);
+            }
+        }
+        catch { }
+
+        try { TaskbarGuard.RestoreAllForce(); } catch { }
+
+        ConfigStore.Log("还原桌面：" + reason + (changed ? "（系统图标已放回）" : "（图标本来就是显示的）"));
+        return changed;
     }
 
     /// <summary>显示器增减/分辨率变化：现在没有需要重建的窗口，主界面自己会跟着 DpiChanged 适配</summary>

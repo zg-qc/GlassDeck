@@ -51,7 +51,7 @@ public class UpdateManifest
             var m = new UpdateManifest { RawJson = json };
             m.Version = Str(root, "version");
             m.PublishedAt = Str(root, "publishedAt");
-            m.Notes = Str(root, "notes");
+            m.Notes = PlainNotes(Str(root, "notes"));
             m.MinimumVersion = Str(root, "minimumVersion");
             m.Mandatory = Bool(root, "mandatory");
 
@@ -102,6 +102,40 @@ public class UpdateManifest
             if (!SemVer.Parse(m.Version).Any()) return null;
             return m;
         }
+    }
+
+    /// <summary>
+    /// 发布说明是从 Releases 正文抄来的 Markdown，弹窗里没法渲染 #、**、- 这些符号，
+    /// 直接显示会满屏星号。这里统一压成纯文本：标题去井号、列表换成「· 」、去掉强调标记。
+    /// </summary>
+    private static string PlainNotes(string s)
+    {
+        if (string.IsNullOrWhiteSpace(s)) return "";
+
+        var sb = new System.Text.StringBuilder();
+        foreach (var raw in s.Replace("\r\n", "\n").Replace('\r', '\n').Split('\n'))
+        {
+            var line = raw.TrimEnd();
+            var t = line.TrimStart();
+
+            if (t.StartsWith("#"))
+            {
+                t = t.TrimStart('#').Trim();
+                if (t.Length == 0) { sb.AppendLine(); continue; }
+            }
+            else if (t.StartsWith("- ") || t.StartsWith("* ") || t.StartsWith("+ "))
+            {
+                t = "· " + t.Substring(2).Trim();
+            }
+
+            t = t.Replace("**", "").Replace("__", "").Replace("`", "").Replace("~~", "").TrimEnd();
+            sb.AppendLine(t);
+        }
+
+        // 连续空行压成一个，末尾空行去掉
+        var text = sb.ToString();
+        while (text.Contains("\n\n\n")) text = text.Replace("\n\n\n", "\n\n");
+        return text.Trim();
     }
 
     private static string Str(JsonElement e, string name)

@@ -1,5 +1,6 @@
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
 using System.Windows.Input;
 using System.Windows.Media;
 
@@ -11,6 +12,9 @@ namespace GlassDeck.Host;
 /// </summary>
 internal static class GlassDialog
 {
+    /// <summary>自检钩子：弹窗 Loaded 后回调（窗口, 正文滚动区），平时为 null</summary>
+    internal static Action<Window, ScrollViewer> Shown;
+
     public static bool Confirm(Window owner, string title, string message,
                                string okText = "确定", string cancelText = "取消")
         => Show(owner, title, message, true, okText, cancelText);
@@ -18,9 +22,57 @@ internal static class GlassDialog
     public static void Info(Window owner, string title, string message)
         => Show(owner, title, message, false, "知道了", null);
 
+    /// <summary>
+    /// 细的深色滚动条：系统默认滚动条在深色卡片上偏亮、还占 17px，
+    /// 这里换成 10px 宽、圆角半透明拇指。Track 不能用代码工厂搭，所以整段走 XAML 解析；
+    /// 解析失败就返回 null，退回系统默认样子，不影响功能。
+    /// </summary>
+    private static Style SlimScrollBarStyle()
+    {
+        const string xaml = @"<Style xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation'
+        xmlns:x='http://schemas.microsoft.com/winfx/2006/xaml' TargetType='ScrollBar'>
+  <Setter Property='Width' Value='10'/>
+  <Setter Property='Background' Value='Transparent'/>
+  <Setter Property='Template'>
+    <Setter.Value>
+      <ControlTemplate TargetType='ScrollBar'>
+        <Track x:Name='PART_Track' IsDirectionReversed='True'
+               Orientation='{TemplateBinding Orientation}'
+               Minimum='{TemplateBinding Minimum}' Maximum='{TemplateBinding Maximum}'
+               Value='{TemplateBinding Value}' ViewportSize='{TemplateBinding ViewportSize}'>
+          <Track.Thumb>
+            <Thumb x:Name='PART_Thumb' MinHeight='26'>
+              <Thumb.Template>
+                <ControlTemplate TargetType='Thumb'>
+                  <Border CornerRadius='3' Margin='2,0' Background='#96CDE0F0'/>
+                </ControlTemplate>
+              </Thumb.Template>
+            </Thumb>
+          </Track.Thumb>
+        </Track>
+      </ControlTemplate>
+    </Setter.Value>
+  </Setter>
+</Style>";
+
+        try { return (Style)System.Windows.Markup.XamlReader.Parse(xaml); }
+        catch (Exception ex)
+        {
+            try { GlassDeck.Core.ConfigStore.Log("更新弹窗：自定义滚动条样式没搭起来，用系统默认（" + ex.Message + "）"); } catch { }
+            return null;
+        }
+    }
+
     private static bool Show(Window owner, string title, string message, bool confirm,
                              string okText, string cancelText)
     {
+        // 固定比例：宽度按 440 起步，高度只用屏幕的六成，多出来的内容靠滑块翻，
+        // 这样更新说明再长也不会把弹窗撑出屏幕
+        var work = ScreenCenter.WorkArea(owner != null && owner.IsVisible ? owner : null);
+        var width = Math.Min(440, Math.Max(300, work.Width - 80));
+        var scrollMax = Math.Clamp(work.Height * 0.55, 160, 620);
+        var winMaxHeight = Math.Max(260, work.Height - 80);
+
         var win = new Window
         {
             WindowStyle = WindowStyle.None,
@@ -28,7 +80,8 @@ internal static class GlassDialog
             Background = Brushes.Transparent,
             ShowInTaskbar = false,
             ResizeMode = ResizeMode.NoResize,
-            Width = 420,
+            Width = width,
+            MaxHeight = winMaxHeight,
             SizeToContent = SizeToContent.Height,
             WindowStartupLocation = WindowStartupLocation.Manual,
             Topmost = true,
@@ -69,14 +122,27 @@ internal static class GlassDialog
         });
         stack.Children.Add(head);
 
-        stack.Children.Add(new TextBlock
+        var body = new TextBlock
         {
             Text = message,
             Foreground = new SolidColorBrush(Color.FromArgb(210, 255, 255, 255)),
             FontSize = 12.5,
             LineHeight = 20,
             TextWrapping = TextWrapping.Wrap
-        });
+        };
+
+        // 内容多就限高加滑块；内容少时 ScrollViewer 自己贴着文字高度，不会留一片空白
+        var scroll = new ScrollViewer
+        {
+            VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+            HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
+            MaxHeight = scrollMax,
+            Focusable = false,
+            Content = body
+        };
+        var barStyle = SlimScrollBarStyle();
+        if (barStyle != null) scroll.Resources.Add(typeof(ScrollBar), barStyle);
+        stack.Children.Add(scroll);
 
         var buttons = new StackPanel
         {
@@ -136,6 +202,8 @@ internal static class GlassDialog
         {
             ScreenCenter.Apply(win, owner != null && owner.IsVisible ? owner : null);
             ok?.Focus();
+            // 自检用：窗口量好尺寸后回调一次，可以核对高度是否被限制在屏幕内
+            try { Shown?.Invoke(win, scroll); } catch { }
         };
 
         win.ShowDialog();
