@@ -142,6 +142,10 @@ internal static class Native
     [DllImport("user32.dll")] internal static extern bool RedrawWindow(IntPtr hWnd, IntPtr lprcUpdate, IntPtr hrgnUpdate, uint flags);
     [DllImport("user32.dll")] internal static extern int SetWindowRgn(IntPtr hWnd, IntPtr hRgn, bool bRedraw);
     [DllImport("gdi32.dll")] internal static extern IntPtr CreateRectRgn(int x1, int y1, int x2, int y2);
+    /// <summary>取窗口当前区域：0=NULLREGION（整窗可见）1=SIMPLEREGION 2=COMPLEXREGION 3=ERROR</summary>
+    [DllImport("user32.dll")] internal static extern int GetWindowRgn(IntPtr hWnd, IntPtr hRgn);
+    /// <summary>取区域外接矩形，返回 0 表示空区域（等价于整窗被裁没了）</summary>
+    [DllImport("gdi32.dll")] internal static extern int GetRgnBox(IntPtr hRgn, out RECT lprc);
     internal const uint RDW_INVALIDATE = 0x0001;
     internal const uint RDW_UPDATENOW = 0x0100;
     internal const uint RDW_ALLCHILDREN = 0x0080;
