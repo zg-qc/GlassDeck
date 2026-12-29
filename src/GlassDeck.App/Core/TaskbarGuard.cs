@@ -22,6 +22,14 @@ public static class TaskbarGuard
     private static int? _taskbarHeight;
     /// <summary>Win 键唤出后钉住：保持显示，再按一次才收起</summary>
     private static bool _pinnedOpen;
+
+    /// <summary>
+    /// 给键盘钩子用的两个缓存判断（钩子回调里不能做窗口查询，会超时被系统摘钩子）。
+    /// 由 UI 线程的 150ms 定时器在 OnTick 里刷新。
+    /// </summary>
+    public static volatile bool CachedTrayVisible;
+    /// <summary>当前模式下 Win 键是不是归 Dock 管</summary>
+    public static volatile bool CachedWinOwned;
     /// <summary>鼠标刚离开任务栏的一小段缓冲，避免贴边时来回闪</summary>
     private static DateTime _hoverUntil = DateTime.MinValue;
 
@@ -36,6 +44,10 @@ public static class TaskbarGuard
         };
         _timer.Tick += OnTick;
         _timer.Start();
+
+        // 先把钩子要用的缓存填上，免得开机第一次按键读到默认值
+        CachedTrayVisible = TrayVisibleNow();
+        CachedWinOwned = WinKeyOwned();
 
         // 上次退出前若任务栏子窗口被隐藏过，启动时先把整棵任务栏树恢复显示并归位，
         // 避免只 ShowWindow 后窗口仍被 Windows 挪到屏幕外，主屏只剩一条残留线
@@ -83,6 +95,8 @@ public static class TaskbarGuard
 
         if (!anyVisible)
         {
+            // 这次是唤出：开始菜单要照常弹出来并留在那儿，先撤销上一轮收起的盯梢
+            CancelStartSurfaceCloser();
             _pinnedOpen = true;
             foreach (var tray in trays) EnsureShown(tray);
             ConfigStore.Log("任务栏：Win 键唤出，保持显示（再按一次收起）");
@@ -94,6 +108,8 @@ public static class TaskbarGuard
             {
                 foreach (var tray in trays) EnsureHidden(tray);
                 ConfigStore.Log("任务栏：再按一次 Win 键，任务栏收起");
+                // 收起是“别挡我”的动作：系统在同一时刻弹出来的开始菜单也一并关掉
+                CloseStartSurfaceAfterHide();
             }
             else
             {
@@ -105,6 +121,21 @@ public static class TaskbarGuard
     /// <summary>自检用：说清现在藏了几个任务栏、Win 键是不是钉着的</summary>
     internal static string ProbeState() =>
         $"藏起 {_hiddenTrays.Count} 个 · 钉住={_pinnedOpen} · 该藏={ModeHidesNow()}";
+
+    /// <summary>
+    /// 当前配置下 Win 键是不是归 Dock 管（Win 唤出模式）。
+    /// 归它管时键盘钩子会把这次 Win 键整个拦下来，系统既收不到按下也收不到抬起，
+    /// 开始菜单就一次都不会弹；不归它管时 Win 键必须原样放行，否则开始菜单和 Win 组合键全废。
+    /// </summary>
+    public static bool WinKeyOwned()
+    {
+        if (_cfg == null) return false;
+        if (!_cfg.Taskbar.AutoDetect) return Math.Clamp(_cfg.Taskbar.ManualMode, 0, 3) is 2 or 3;
+        var mode = ForegroundIsFullscreen()
+            ? Math.Clamp(_cfg.Taskbar.FullscreenMode, 0, 2)
+            : Math.Clamp(_cfg.Taskbar.NormalMode, 0, 2);
+        return mode == 2;
+    }
 
     /// <summary>按当前状态判断任务栏此刻该不该藏（用来决定"收起"要不要真的动手）</summary>
     private static bool ModeHidesNow()
@@ -229,6 +260,12 @@ public static class TaskbarGuard
     {
         try
         {
+            // 键盘钩子要用“任务栏露没露”“Win 键归不归 Dock 管”这两个判断来分流，
+            // 但钩子回调里做窗口查询会把系统 LowLevelHooksTimeout 撑爆、钩子被系统悄悄摘掉，
+            // 所以固定在这里（UI 线程 150ms 一次）算好放缓存，钩子只读这两个字段
+            CachedTrayVisible = TrayVisibleNow();
+            CachedWinOwned = WinKeyOwned();
+
             if (_cfg != null && !_cfg.Taskbar.AutoDetect)
             {
                 ApplyManualMode();   // 关闭自动识别后，由常驻 / 隐藏 / Win 唤出 / 鼠标靠近四种互斥模式接管
@@ -449,6 +486,66 @@ public static class TaskbarGuard
     }
 
     /// <summary>
+    /// 收起任务栏时，按 Win 会连带让系统弹出开始菜单 / 搜索面板；用户要的是“收起来”，不是“开开始菜单”。
+    /// Win11 的开始面板是任务栏里的 XAML 岛，没有独立的顶层窗口，抓不到窗口类名，
+    /// 但出现时会把前台窗口换成一个 CoreWindow（宿主进程 SearchHost / StartMenuExperienceHost 等），
+    /// 所以这里按“前台是不是开始面板”判定，看到就发一个 ESC 把它收掉。只关开始面板，不动别的窗口。
+    /// </summary>
+    private static void CloseStartSurfaceAfterHide()
+    {
+        // 每一轮收起开一个“代”，唤出时把代数推掉，上一轮还没盯完的线程看到代数变了就自己退出。
+        // 不做这件事的话：收起的 1 秒盯梢窗口还没结束就按唤出，它会把这次刚弹出来的开始菜单关掉，
+        // 表现就是“开始菜单闪一下又缩回去”。
+        var gen = ++_closerGen;
+
+        // 用后台线程盯，不能用 DispatcherTimer：收起的那一瞬间 UI 线程正在重绘 Dock，
+        // 定时器会被拖延甚至错过开始面板出现的窗口期
+        var t = new Thread(() =>
+        {
+            for (var i = 0; i < 25; i++)   // 最多盯 1 秒
+            {
+                Thread.Sleep(40);
+                if (gen != Volatile.Read(ref _closerGen)) return;   // 这一轮已经过期
+                var fg = Native.GetForegroundWindow();
+                if (fg == IntPtr.Zero || !IsStartSurface(fg)) continue;
+                try
+                {
+                    Hotkeys.InjectKey(Native.VK_ESCAPE, false);
+                    Hotkeys.InjectKey(Native.VK_ESCAPE, true);
+                    ConfigStore.Log("任务栏：收起时把弹出的开始菜单关掉了");
+                }
+                catch { /* 关不掉也不影响任务栏已经收起 */ }
+                return;
+            }
+        })
+        { IsBackground = true, Name = "GlassDeck.StartPanelCloser" };
+        t.Start();
+    }
+
+    /// <summary>收起后盯开始面板的代数：唤出时推一下，过期的盯梢线程就失效</summary>
+    private static int _closerGen;
+
+    /// <summary>唤出时调用：撤销上一轮“收起后盯开始面板”的盯梢，别把这次要弹的开始菜单关掉</summary>
+    public static void CancelStartSurfaceCloser() => Interlocked.Increment(ref _closerGen);
+
+    /// <summary>前台是不是开始菜单 / 搜索面板（CoreWindow 岛 + 已知宿主进程）</summary>
+    private static bool IsStartSurface(IntPtr h)
+    {
+        var sb = new StringBuilder(256);
+        Native.GetClassName(h, sb, sb.Capacity);
+        if (!sb.ToString().Contains("CoreWindow")) return false;
+
+        Native.GetWindowThreadProcessId(h, out var pid);
+        if (pid == 0) return false;
+        try
+        {
+            var name = System.Diagnostics.Process.GetProcessById((int)pid).ProcessName;
+            return name is "SearchHost" or "StartMenuExperienceHost" or "ShellExperienceHost" or "ShellHost";
+        }
+        catch { return false; }
+    }
+
+    /// <summary>
     /// 任务栏窗口列表。之前只靠 EnumWindows 每次现枚举：
     /// 开始菜单一开一合、任务栏 XAML 岛重建的那一瞬间，枚举会漏掉 Shell_TrayWnd 返回空列表，
     /// 于是这一次按键被判成“没找到任务栏窗口”直接跳过——用户看到的就是“第一下没用、第二下才动”。
@@ -456,27 +553,39 @@ public static class TaskbarGuard
     /// </summary>
     private static List<IntPtr> TrayWindows()
     {
-        var list = new List<IntPtr>();
-
-        foreach (var h in _trayCache)
-            if (Native.IsWindow(h) && !list.Contains(h)) list.Add(h);
-
-        AddTray(list, Native.FindWindow("Shell_TrayWnd", null));
-        AddTray(list, Native.FindWindow("Shell_SecondaryTrayWnd", null));
-
-        EnumWindows((h, _) =>
+        // 键盘钩子线程也会调这里判方向，缓存读写要串起来，免得两边同时改 _trayCache
+        lock (_trayLock)
         {
-            var cls = ClassOf(h);
-            if (cls is "Shell_TrayWnd" or "Shell_SecondaryTrayWnd") AddTray(list, h);
-            return true;
-        }, IntPtr.Zero);
+            var list = new List<IntPtr>();
 
-        if (list.Count > 0)
-        {
-            _trayCache.Clear();
-            _trayCache.AddRange(list);
+            foreach (var h in _trayCache)
+                if (Native.IsWindow(h) && !list.Contains(h)) list.Add(h);
+
+            AddTray(list, Native.FindWindow("Shell_TrayWnd", null));
+            AddTray(list, Native.FindWindow("Shell_SecondaryTrayWnd", null));
+
+            EnumWindows((h, _) =>
+            {
+                var cls = ClassOf(h);
+                if (cls is "Shell_TrayWnd" or "Shell_SecondaryTrayWnd") AddTray(list, h);
+                return true;
+            }, IntPtr.Zero);
+
+            if (list.Count > 0)
+            {
+                _trayCache.Clear();
+                _trayCache.AddRange(list);
+            }
+            return list;
         }
-        return list;
+    }
+
+    /// <summary>任务栏此刻是不是露在屏幕上（Win 键按下瞬间判方向：露着=这次是收起，藏着=这次是唤出）</summary>
+    public static bool TrayVisibleNow()
+    {
+        foreach (var tray in TrayWindows())
+            if (TrayReallyVisible(tray)) return true;
+        return false;
     }
 
     private static void AddTray(List<IntPtr> list, IntPtr h)
@@ -487,6 +596,7 @@ public static class TaskbarGuard
 
     /// <summary>上次解析到的任务栏句柄（只在窗口真的销毁后才失效）</summary>
     private static readonly List<IntPtr> _trayCache = new();
+    private static readonly object _trayLock = new();
 
     private delegate bool EnumProc(IntPtr hWnd, IntPtr lParam);
 
