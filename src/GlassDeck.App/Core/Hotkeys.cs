@@ -33,6 +33,10 @@ public static class Hotkeys
 
     private static Native.LowLevelProc _lowLevelProc;
     private static IntPtr _keyHook;
+    /// <summary>上一次判定为“按下 Win”的时刻，用来吃掉按住不放产生的自动重复</summary>
+    private static DateTime _lastWinDown = DateTime.MinValue;
+    /// <summary>同一次按键的重复窗口：250ms 内的重复 KEYDOWN 只认第一下</summary>
+    private const int WinRepeatGuardMs = 250;
 
     public static void Start(Settings cfg)
     {
@@ -123,7 +127,14 @@ public static class Hotkeys
             var vk = Marshal.ReadInt32(lParam);
             if (vk is Native.VK_LWIN or Native.VK_RWIN)
             {
-                try { WinKeyPressed?.Invoke(); } catch { /* 事件订阅者异常不影响钩子 */ }
+                // 按住 Win 会触发系统自动重复，每次重复都是一条 WM_KEYDOWN。
+                // 不去抖就会把“唤出 / 收起”连着翻两次，画面看起来跟没按一样。
+                var now = DateTime.UtcNow;
+                if ((now - _lastWinDown).TotalMilliseconds >= WinRepeatGuardMs)
+                {
+                    _lastWinDown = now;
+                    try { WinKeyPressed?.Invoke(); } catch { /* 事件订阅者异常不影响钩子 */ }
+                }
             }
         }
         return Native.CallNextHookEx(IntPtr.Zero, nCode, wParam, lParam);

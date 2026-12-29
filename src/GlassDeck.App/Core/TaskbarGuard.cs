@@ -64,12 +64,17 @@ public static class TaskbarGuard
         var trays = TrayWindows();
         if (trays.Count == 0) return;
 
-        if (!_pinnedOpen)
+        // 方向只看屏幕上到底露没露，不看 _pinnedOpen / _hiddenTrays 记账：
+        // 这两个标志会被系统悄悄改掉（开始菜单开关、Explorer 重建任务栏都会重置窗口区域），
+        // 一旦和画面脱钩就会出现“第一下 Win 没反应、第二下才生效”的空按。
+        var anyVisible = false;
+        foreach (var tray in trays)
+            if (TrayReallyVisible(tray)) { anyVisible = true; break; }
+
+        if (!anyVisible)
         {
-            // 任务栏本来就露着（当前模式不藏）就没必要"唤出"，留给系统原生 Win 行为
-            if (_hiddenTrays.Count == 0 && !ModeHidesNow()) return;
             _pinnedOpen = true;
-            foreach (var tray in trays) ShowTray(tray);
+            foreach (var tray in trays) EnsureShown(tray);
             ConfigStore.Log("任务栏：Win 键唤出，保持显示（再按一次收起）");
         }
         else
@@ -77,7 +82,7 @@ public static class TaskbarGuard
             _pinnedOpen = false;
             if (ModeHidesNow())
             {
-                foreach (var tray in trays) HideTray(tray);
+                foreach (var tray in trays) EnsureHidden(tray);
                 ConfigStore.Log("任务栏：再按一次 Win 键，任务栏收起");
             }
             else
@@ -287,18 +292,77 @@ public static class TaskbarGuard
         _hiddenTrays.Clear();
     }
 
+    /// <summary>
+    /// 该藏就藏：记账里没有它，或者记账说藏着但屏幕其实露着（区域被系统清掉了），都要补一刀。
+    /// 以前是“已在集合里就直接 return”，结果是系统把区域改回来之后永远修不回去。
+    /// </summary>
     private static void HideTray(IntPtr tray)
     {
-        if (!_hiddenTrays.Add(tray)) return;
-        HideTrayRegion(tray);
-        ConfigStore.Log("任务栏避让：前台全屏占用，已隐藏该显示器任务栏");
+        if (_hiddenTrays.Add(tray))
+        {
+            HideTrayRegion(tray);
+            ConfigStore.Log("任务栏避让：前台全屏占用，已隐藏该显示器任务栏");
+            return;
+        }
+        if (TrayReallyVisible(tray)) HideTrayRegion(tray);   // 静默自愈，不刷日志
     }
 
+    /// <summary>该露就露：记账里没有它但屏幕确实被裁没了，也要恢复回来</summary>
     private static void ShowTray(IntPtr tray)
     {
-        if (!_hiddenTrays.Remove(tray)) return;
+        if (_hiddenTrays.Remove(tray))
+        {
+            RestoreTrayRegion(tray);
+            ShowTaskbarTree(tray);
+            return;
+        }
+        if (!TrayReallyVisible(tray))
+        {
+            RestoreTrayRegion(tray);
+            ShowTaskbarTree(tray);
+        }
+    }
+
+    /// <summary>按目标状态无条件显隐一次（Win 键切换用，必须真的生效，不能空转）</summary>
+    private static void EnsureShown(IntPtr tray)
+    {
+        _hiddenTrays.Remove(tray);
         RestoreTrayRegion(tray);
         ShowTaskbarTree(tray);
+    }
+
+    private static void EnsureHidden(IntPtr tray)
+    {
+        _hiddenTrays.Add(tray);
+        HideTrayRegion(tray);
+    }
+
+    /// <summary>
+    /// 任务栏此刻在屏幕上到底露没露。隐藏靠的是把窗口区域裁成空区域（WS_VISIBLE 一直是 true），
+    /// 所以单看 IsWindowVisible 分不出来，必须读窗口区域：
+    /// GetWindowRgn 返回 0 = 窗口没有区域（整窗可见）；1 = NULLREGION（裁成空了）；
+    /// 2/3 = 简单/复杂区域，再看外接矩形有没有面积。
+    /// </summary>
+    private static bool TrayReallyVisible(IntPtr tray)
+    {
+        try
+        {
+            if (!Native.IsWindowVisible(tray)) return false;
+
+            var rgn = Native.CreateRectRgn(0, 0, 0, 0);
+            try
+            {
+                var type = Native.GetWindowRgn(tray, rgn);
+                if (type == 0) return true;    // 没有窗口区域 → 整窗渲染，算露着
+                if (type == 1) return false;   // 空区域 → 被裁没了
+                if (type < 0) return true;     // 判断不了就按露着处理，宁可不错藏
+
+                Native.GetRgnBox(rgn, out var box);
+                return (box.Right - box.Left) > 0 && (box.Bottom - box.Top) > 0;
+            }
+            finally { Native.DeleteObject(rgn); }
+        }
+        catch { return true; }
     }
 
     /// <summary>恢复任务栏时连子窗口一起显示并强制重绘：只 ShowWindow 顶层可能让 Windows 11 XAML 岛留在空白状态</summary>
