@@ -126,9 +126,16 @@ internal static class Native
 
     internal const int WH_KEYBOARD_LL = 13;
     internal const int WM_KEYDOWN = 0x0100;
+    internal const int WM_KEYUP = 0x0101;
     internal const int WM_SYSKEYDOWN = 0x0104;
+    internal const int WM_SYSKEYUP = 0x0105;
     internal const int VK_LWIN = 0x5B;
     internal const int VK_RWIN = 0x5C;
+    internal const int VK_ESCAPE = 0x1B;
+
+    /// <summary>发一个按键（dwFlags=0 按下，2 松开）：收起任务栏后用它把开始菜单关掉</summary>
+    [DllImport("user32.dll")]
+    internal static extern void keybd_event(byte bVk, byte bScan, uint dwFlags, UIntPtr dwExtraInfo);
 
     internal static readonly IntPtr HWND_TOPMOST = new IntPtr(-1);
     internal static readonly IntPtr HWND_NOTOPMOST = new IntPtr(-2);
