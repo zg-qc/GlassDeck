@@ -107,8 +107,8 @@ public partial class LauncherWindow : Window
     private double MaxPanelHeight => Math.Max(520, ScreenHeightDip * 0.88);
 
     /// <summary>面板所在那块屏的宽高，换算成 WPF 的 DIP（多屏分辨率不同时以目标屏为准）</summary>
-    private double ScreenWidthDip => ToDip(PickScreen()?.WorkingArea.Width, 1920);
-    private double ScreenHeightDip => ToDip(PickScreen()?.WorkingArea.Height, 1080);
+    private double ScreenWidthDip => ToDip(PickScreen() is { } s ? Core.ShellWorkArea.For(s).Width : null, 1920);
+    private double ScreenHeightDip => ToDip(PickScreen() is { } s ? Core.ShellWorkArea.For(s).Height : null, 1080);
 
     private static double ToDip(int? physical, int fallbackPhysical)
     {
@@ -212,7 +212,7 @@ public partial class LauncherWindow : Window
         if (screen != null)
         {
             var topLeft = PointToScreen(new Point(0, 0));
-            var wa = screen.WorkingArea;
+            var wa = Core.ShellWorkArea.For(screen);   // 任务栏藏起来时工作区被扩满，仍按原工作区夹，面板不会往下挪
             maxW = Math.Min(maxW, (wa.Right - topLeft.X - 8) / (dpi.DpiScaleX <= 0 ? 1 : dpi.DpiScaleX));
             maxH = Math.Min(maxH, (wa.Bottom - topLeft.Y - 8) / (dpi.DpiScaleY <= 0 ? 1 : dpi.DpiScaleY));
         }
@@ -1667,7 +1667,7 @@ public partial class LauncherWindow : Window
                     new System.Drawing.Rectangle(dr.Left, dr.Top, Math.Max(1, dr.Right - dr.Left),
                                                  Math.Max(1, dr.Bottom - dr.Top)));
                 var targetScreen = dockScreen ?? screen;
-                var wa0 = targetScreen.WorkingArea;
+                var wa0 = Core.ShellWorkArea.For(targetScreen);
                 // 尺寸按目标屏的 DPI 算：窗口此刻可能还在另一块 DPI 不同的屏上
                 var szd = PanelPixelSize(targetScreen);
                 if (szd.W <= 0) return;
@@ -1688,7 +1688,7 @@ public partial class LauncherWindow : Window
         if (sz.W <= 0) return;
         var w = sz.W;
         var h = sz.H;
-        var wa = screen.WorkingArea;
+        var wa = Core.ShellWorkArea.For(screen);
         var x = wa.X + (wa.Width - w) / 2;
         var y = wa.Y + Math.Max(0, (wa.Height - h) / 2 - 20);
         Native.SetWindowPos(hwnd, Native.HWND_NOTOPMOST, x, y, 0, 0, Native.SWP_NOSIZE | Native.SWP_NOACTIVATE);

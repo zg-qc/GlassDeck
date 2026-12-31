@@ -166,6 +166,15 @@ internal static class Native
     /// <summary>显示窗口但不激活：恢复任务栏时避免抢焦点并强制 XAML 岛重排</summary>
     internal const int SW_SHOWNA = 8;
 
+    // ---- 系统工作区（任务栏藏起来以后要把主屏工作区临时扩满，否则最大化窗口底下留一条缝）----
+    internal const uint SPI_GETWORKAREA = 0x0030;
+    internal const uint SPI_SETWORKAREA = 0x002F;
+    /// <summary>改完广播 WM_SETTINGCHANGE。只在“还原”时用：扩满时广播会立刻被资源管理器按任务栏重新算回去</summary>
+    internal const uint SPIF_SENDCHANGE = 0x0002;
+
+    [DllImport("user32.dll", SetLastError = true)]
+    internal static extern bool SystemParametersInfo(uint uiAction, uint uiParam, ref RECT pvParam, uint fWinIni);
+
     [DllImport("user32.dll")] internal static extern bool RedrawWindow(IntPtr hWnd, IntPtr lprcUpdate, IntPtr hrgnUpdate, uint flags);
     [DllImport("user32.dll")] internal static extern int SetWindowRgn(IntPtr hWnd, IntPtr hRgn, bool bRedraw);
     [DllImport("gdi32.dll")] internal static extern IntPtr CreateRectRgn(int x1, int y1, int x2, int y2);

@@ -28,7 +28,7 @@ internal static class ScreenCenter
             if (handle != IntPtr.Zero) screen = System.Windows.Forms.Screen.FromHandle(handle);
         }
 
-        var wa = screen.WorkingArea;
+        var wa = Core.ShellWorkArea.For(screen);
         return new Rect(wa.Left / sx, wa.Top / sy, wa.Width / sx, wa.Height / sy);
     }
 

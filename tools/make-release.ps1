@@ -21,16 +21,18 @@ param(
     [string]$OldZip = "",
     [string]$Notes = "",
     [string]$NotesFile = "",
-    [string]$Dotnet = "D:\GlassDeck\.tools\dotnet8\dotnet.exe"
+    [string]$Root = "D:\GlassDeck",
+    [string]$Dotnet = ""
 )
 
 $ErrorActionPreference = "Stop"
-$root = "D:\GlassDeck"
+$root = $Root
 $appProj = Join-Path $root "src\GlassDeck.App"
 $updProj = Join-Path $root "src\GlassDeck.Updater"
 $dist = Join-Path $root "dist"
 $appDir = Join-Path $dist "app"
 
+if ([string]::IsNullOrWhiteSpace($Dotnet)) { $Dotnet = Join-Path $root ".tools\dotnet8\dotnet.exe" }
 if (-not (Test-Path $Dotnet)) { $Dotnet = "dotnet" }
 if ([string]::IsNullOrWhiteSpace($Tag)) { $Tag = "v$Version" }
 if ([string]::IsNullOrWhiteSpace($Notes)) { $Notes = "GlassDeck $Version" }

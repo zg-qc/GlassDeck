@@ -50,14 +50,18 @@ public static class TaskbarGuard
         CachedWinOwned = WinKeyOwned();
 
         // 上次退出前若任务栏子窗口被隐藏过，启动时先把整棵任务栏树恢复显示并归位，
-        // 避免只 ShowWindow 后窗口仍被 Windows 挪到屏幕外，主屏只剩一条残留线
-        foreach (var tray in TrayWindows())
+        // 避免只 ShowWindow 后窗口仍被 Windows 挪到屏幕外，主屏只剩一条残留线。
+        // 只在窗口真被藏/被挪出屏幕时才 ShowWindow：这一下会让资源管理器重算工作区
+        var trays0 = TrayWindows();
+        foreach (var tray in trays0)
         {
             RecordHealthyHeight(tray);
             RestoreTrayRegion(tray);
-            ShowTaskbarTree(tray);
+            RevealIfWindowGone(tray);
         }
 
+        // 上一个进程要是被强杀在工作区扩满的状态，不用专门修：常驻模式下的第一次 Sync 会把残留收回去，
+        // 隐藏 / Win 唤出模式下本来就是整屏，正是该保持的状态
         ConfigStore.Log("任务栏避让：已启动（全屏 / 普通桌面行为由设置项决定）");
     }
 
@@ -293,6 +297,10 @@ public static class TaskbarGuard
                 if (shouldHide) HideTray(tray);
                 else ShowTray(tray);
             }
+
+            // 任务栏不占位的模式（隐藏 / Win 唤出 / 靠近唤出）里，主屏工作区一直保持整屏：
+            // Win 键把任务栏唤出来时全屏也是真全屏，收起后同样
+            SyncWorkArea(trays, mode != 0);
         }
         catch (Exception ex)
         {
@@ -324,6 +332,26 @@ public static class TaskbarGuard
             if (shouldHide) HideTray(tray);
             else ShowTray(tray);
         }
+
+        SyncWorkArea(trays, mode != 0);
+    }
+
+    /// <summary>
+    /// keepExpanded：主屏要不要保持整屏工作区（任务栏不占位的模式都为 true）。
+    /// 顺手把主屏任务栏的矩形带过去，用来推算任务栏占位时的工作区高度。
+    /// </summary>
+    private static void SyncWorkArea(List<IntPtr> trays, bool keepExpanded)
+    {
+        System.Drawing.Rectangle? trayRect = null;
+        foreach (var tray in trays)
+        {
+            var screen = System.Windows.Forms.Screen.FromHandle(tray);
+            if (screen == null || !screen.Primary) continue;
+            if (Native.GetWindowRect(tray, out var r))
+                trayRect = System.Drawing.Rectangle.FromLTRB(r.Left, r.Top, r.Right, r.Bottom);
+            break;
+        }
+        ShellWorkArea.Sync(keepExpanded, trayRect);
     }
 
     /// <summary>退出 / 崩溃兜底：把避让逻辑藏起来的系统任务栏恢复，不能留给用户看不见的任务栏</summary>
@@ -337,6 +365,7 @@ public static class TaskbarGuard
         if (_hiddenTrays.Count > 0)
             ConfigStore.Log("任务栏避让：退出时已恢复系统任务栏");
         _hiddenTrays.Clear();
+        ShellWorkArea.ReleaseAll();
     }
 
     /// <summary>
@@ -359,6 +388,7 @@ public static class TaskbarGuard
         }
         _hiddenTrays.Clear();
         _pinnedOpen = false;
+        ShellWorkArea.ReleaseAll();
         if (n > 0) ConfigStore.Log($"任务栏避让：已强制恢复 {n} 个任务栏");
     }
 
@@ -377,19 +407,23 @@ public static class TaskbarGuard
         if (TrayReallyVisible(tray)) HideTrayRegion(tray);   // 静默自愈，不刷日志
     }
 
-    /// <summary>该露就露：记账里没有它但屏幕确实被裁没了，也要恢复回来</summary>
+    /// <summary>
+    /// 该露就露：记账里没有它但屏幕确实被裁没了，也要恢复回来。
+    /// 只清区域、不 ShowWindow：实测 ShowWindow + RedrawWindow 会让资源管理器重算一次工作区
+    /// （1020 并广播），最大化窗口跟着缩一下；隐藏只是把区域裁空、窗口一直可见，本来就不用再 Show。
+    /// </summary>
     private static void ShowTray(IntPtr tray)
     {
         if (_hiddenTrays.Remove(tray))
         {
             RestoreTrayRegion(tray);
-            ShowTaskbarTree(tray);
+            RevealIfWindowGone(tray);
             return;
         }
         if (!TrayReallyVisible(tray))
         {
             RestoreTrayRegion(tray);
-            ShowTaskbarTree(tray);
+            RevealIfWindowGone(tray);
         }
     }
 
@@ -398,7 +432,7 @@ public static class TaskbarGuard
     {
         _hiddenTrays.Remove(tray);
         RestoreTrayRegion(tray);
-        ShowTaskbarTree(tray);
+        RevealIfWindowGone(tray);
 
         // 前台若是无边框全屏窗口（浏览器全屏、播放器、WPS 全屏），光恢复区域任务栏还是压在它下面，
         // 用户按一下看不到任何变化就会再按一下。提一下 Z 序：先置顶、马上退回普通层，
@@ -410,6 +444,21 @@ public static class TaskbarGuard
             Native.SetWindowPos(tray, Native.HWND_NOTOPMOST, 0, 0, 0, 0, flags);
         }
         catch { /* 抬不起来不影响已经恢复的显示 */ }
+    }
+
+    /// <summary>
+    /// 只有窗口真的被系统藏了（WS_VISIBLE 掉了，或者被挪出屏幕）才去 ShowWindow 兜底。
+    /// 平时一律不碰——这一下会让资源管理器重算工作区，全屏/最大化窗口会缩一下。
+    /// </summary>
+    private static void RevealIfWindowGone(IntPtr tray)
+    {
+        if (!Native.IsWindowVisible(tray) || !Native.GetWindowRect(tray, out var r)) { ShowTaskbarTree(tray); return; }
+
+        var b = System.Windows.Forms.Screen.FromHandle(tray).Bounds;
+        var off = r.Right - r.Left <= 0 || r.Bottom - r.Top <= 0
+                  || r.Bottom <= b.Top || r.Top >= b.Bottom
+                  || r.Right <= b.Left || r.Left >= b.Right;
+        if (off) ShowTaskbarTree(tray);
     }
 
     private static void EnsureHidden(IntPtr tray)

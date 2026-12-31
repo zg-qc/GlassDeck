@@ -149,7 +149,7 @@ public partial class SettingsWindow : Window
         // 跑到副屏去，这里先按目标屏工作区给初值（主屏 100% 缩放时即像素值）
         if (_screen != null)
         {
-            var wa = _screen.WorkingArea;
+            var wa = Core.ShellWorkArea.For(_screen);
             Left = wa.X + (wa.Width - Width) / 2;
             Top = wa.Y + (wa.Height - Height) / 2;
             ConfigStore.Log($"设置窗初值 {Left},{Top} {Width}x{Height}");
@@ -162,11 +162,12 @@ public partial class SettingsWindow : Window
     /// </summary>
     private void FitToScreen()
     {
-        var px = _screen?.WorkingArea
-                 ?? System.Windows.Forms.Screen.PrimaryScreen!.WorkingArea;
+        var px = _screen is { } target
+                 ? Core.ShellWorkArea.For(target)
+                 : Core.ShellWorkArea.For(System.Windows.Forms.Screen.PrimaryScreen!);
 
         // 物理像素 → DIP：用主屏的 DIP/像素比换算（异构 DPI 下这是最稳的近似）
-        var primaryPx = System.Windows.Forms.Screen.PrimaryScreen!.WorkingArea.Height;
+        var primaryPx = Core.ShellWorkArea.For(System.Windows.Forms.Screen.PrimaryScreen!).Height;
         var dipPerPx = primaryPx > 0 ? SystemParameters.WorkArea.Height / primaryPx : 1.0;
         if (dipPerPx <= 0) dipPerPx = 1.0;
 

@@ -29,7 +29,9 @@ public static class UiMetrics
     public static double ScaleFor(Screen screen, double dpiScale)
     {
         if (screen == null) return 1.0;
-        var wa = screen.WorkingArea;
+        // 任务栏藏起来时主屏工作区会被临时扩满，这里必须读“原工作区”，
+        // 否则 Dock 的图标和高亮会在每次藏任务栏时变大一圈
+        var wa = ShellWorkArea.For(screen);
         var d = dpiScale <= 0 ? 1.0 : dpiScale;
         return ScaleFor((int)Math.Round(wa.Width / d), (int)Math.Round(wa.Height / d));
     }
