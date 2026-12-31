@@ -91,6 +91,15 @@ public static class ShellWorkArea
         }
     }
 
+    /// <summary>主屏工作区现在是不是整块屏（撑窗口之前先看这一条，否则窗口会按半截工作区又被缩回去）</summary>
+    public static bool IsPrimaryFullScreen()
+    {
+        var screen = Screen.PrimaryScreen;
+        if (screen == null || !Read(out var cur)) return false;
+        var b = screen.Bounds;
+        return cur.Left == b.Left && cur.Top == b.Top && cur.Right == b.Right && cur.Bottom == b.Bottom;
+    }
+
     /// <summary>退出 / 卸载 / 异常兜底：立刻把工作区还原，别把“工作区比屏幕大”留给用户</summary>
     public static void ReleaseAll()
     {

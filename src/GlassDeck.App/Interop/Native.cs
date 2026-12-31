@@ -75,6 +75,9 @@ internal static class Native
     [DllImport("psapi.dll")] internal static extern bool EmptyWorkingSet(IntPtr hProcess);
     [DllImport("user32.dll")] internal static extern bool GetWindowRect(IntPtr hWnd, out RECT r);
     [DllImport("user32.dll")] internal static extern bool IsZoomed(IntPtr hWnd);
+    [DllImport("user32.dll")] internal static extern bool IsIconic(IntPtr hWnd);
+    internal delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);
+    [DllImport("user32.dll")] internal static extern bool EnumWindows(EnumWindowsProc cb, IntPtr lParam);
     [DllImport("user32.dll")] internal static extern IntPtr GetForegroundWindow();
     [DllImport("user32.dll")] internal static extern bool SetWindowPos(IntPtr hWnd, IntPtr after, int x, int y, int cx, int cy, uint flags);
     [DllImport("user32.dll")] internal static extern uint GetDpiForWindow(IntPtr hWnd);
@@ -145,6 +148,8 @@ internal static class Native
     internal const uint SWP_NOMOVE = 0x0002;
     internal const uint SWP_NOZORDER = 0x0004;
     internal const uint SWP_NOACTIVATE = 0x0010;
+    /// <summary>跨进程挪窗口时投递给目标线程，不阻塞 UI 线程（目标程序卡死时也不会把 Dock 拖住）</summary>
+    internal const uint SWP_ASYNCWINDOWPOS = 0x4000;
     internal const uint SWP_HIDEWINDOW = 0x0080;
     internal const uint SWP_SHOWWINDOW = 0x0040;
     internal const int WM_CONTEXTMENU = 0x007B;

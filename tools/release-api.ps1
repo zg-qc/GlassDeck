@@ -26,7 +26,10 @@ $UpArgs = @()
 $probe = & curl.exe -s -o NUL -w '%{http_code}' --max-time 8 $Hdr "https://api.github.com/rate_limit" 2>$null
 if ("$probe" -notmatch '^[12345]\d\d$') { $ApiArgs = @('--resolve', 'api.github.com:443:20.205.243.168') }
 $probe2 = & curl.exe -s -o NUL -w '%{http_code}' --max-time 8 "https://uploads.github.com/" 2>$null
-if ("$probe2" -notmatch '^[1-5]\d\d$') { $UpArgs = @('--resolve', 'uploads.github.com:443:140.82.112.6') }
+# uploads 走哪个边缘节点差别很大：实测只有 20.205.243.161 能真正上传成功，其余返回 404/301，
+# 所以上传时按候选顺序逐个试，拿到 201 为止
+$UpIps = @("20.205.243.161", "140.82.112.6", "140.82.113.6", "140.82.114.6", "20.205.243.166")
+if ("$probe2" -notmatch '^[1-5]\d\d$') { $UpArgs = @('--resolve', "uploads.github.com:443:$($UpIps[0])") }
 if ($ApiArgs.Count -gt 0) { Write-Host "api.github.com 走真实 IP 直连" }
 if ($UpArgs.Count -gt 0) { Write-Host "uploads.github.com 走真实 IP 直连" }
 
@@ -62,6 +65,7 @@ if (-not $SkipSource) {
         "src/GlassDeck.App/Interop/Native.cs",
         "src/GlassDeck.App/Core/ShellWorkArea.cs",
         "src/GlassDeck.App/Core/TaskbarGuard.cs",
+        "src/GlassDeck.App/Core/FullscreenKeeper.cs",
         "src/GlassDeck.App/Core/UiMetrics.cs",
         "src/GlassDeck.App/Host/ScreenCenter.cs",
         "src/GlassDeck.App/Host/LauncherWindow.xaml.cs",
@@ -99,7 +103,7 @@ if (-not $SkipSource) {
 
     $commitFile = Join-Path $env:TEMP ("gdcommit-" + [guid]::NewGuid().ToString("N") + ".json")
     WriteJson $commitFile ([ordered]@{
-        message = "修复全屏留缝与 Win 唤出抖动：任务栏不占位时主屏工作区保持整屏（$Version）"
+        message = "锁屏解锁后把没铺满整屏的最大化窗口撑回整屏（$Version）"
         tree    = $newTree
         parents = @($baseCommit)
     })
@@ -159,10 +163,14 @@ if (-not $SkipRelease) {
         if (-not (Test-Path -LiteralPath $a)) { throw "资产不存在：$a" }
         $name = Split-Path -Leaf $a
         $u = $uploadUrl + "?name=" + [uri]::EscapeDataString($name)
-        $args2 = @("curl.exe", "-s", "-o", "NUL", "-w", "%{http_code}") + $UpArgs + $Hdr + @("-H", "Content-Type: application/octet-stream", "--data-binary", "@$a", $u)
-        $exe2 = $args2[0]
-        $argv2 = @($args2[1..($args2.Count - 1)])
-        $code = & $exe2 @argv2
+        $code = ""
+        foreach ($ip in $UpIps) {
+            $args2 = @("curl.exe", "-s", "-o", "NUL", "-w", "%{http_code}", "--resolve", "uploads.github.com:443:$ip") + $Hdr + @("-H", "Content-Type: application/octet-stream", "--data-binary", "@$a", $u)
+            $exe2 = $args2[0]
+            $argv2 = @($args2[1..($args2.Count - 1)])
+            $code = & $exe2 @argv2
+            if ("$code" -eq "201") { break }
+        }
         Write-Host ("上传 $name ：HTTP $code（" + [math]::Round((Get-Item $a).Length / 1MB, 2) + " MB）")
         if ("$code" -ne "201") { throw "上传失败：$name HTTP $code" }
     }

@@ -352,6 +352,10 @@ public static class TaskbarGuard
             break;
         }
         ShellWorkArea.Sync(keepExpanded, trayRect);
+
+        // 锁屏解锁 / 切用户回来之后，系统会按“减掉任务栏”的工作区把最大化窗口缩回去；
+        // 上面刚把工作区写回整屏但不广播，窗口不会自己长回来，这里顺手撑回去
+        if (keepExpanded) FullscreenKeeper.EnsurePrimaryMaximized();
     }
 
     /// <summary>退出 / 崩溃兜底：把避让逻辑藏起来的系统任务栏恢复，不能留给用户看不见的任务栏</summary>
@@ -366,6 +370,7 @@ public static class TaskbarGuard
             ConfigStore.Log("任务栏避让：退出时已恢复系统任务栏");
         _hiddenTrays.Clear();
         ShellWorkArea.ReleaseAll();
+        FullscreenKeeper.Reset();
     }
 
     /// <summary>
@@ -389,6 +394,7 @@ public static class TaskbarGuard
         _hiddenTrays.Clear();
         _pinnedOpen = false;
         ShellWorkArea.ReleaseAll();
+        FullscreenKeeper.Reset();
         if (n > 0) ConfigStore.Log($"任务栏避让：已强制恢复 {n} 个任务栏");
     }
 
